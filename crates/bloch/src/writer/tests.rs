@@ -132,6 +132,41 @@ fn array_iter_values_preserve_empty_cells_and_reset_offsets() {
 }
 
 #[test]
+fn low_cardinality_slots_encode_like_values() {
+    let rows: [&[&str]; 5] = [&["a", "", "b", "a"], &[], &["b"], &["c", "a"], &[""]];
+    let mut by_value = Array::new(Lc::<Str>::default());
+    let mut by_slot = Array::new(Lc::<Str>::default());
+    for round in 0..2 {
+        // A slot is reused for every later row, until `clear`.
+        let mut slots = std::collections::HashMap::new();
+        for row in rows {
+            by_value.write(row).unwrap();
+            by_slot
+                .write_with(row, |names, &name| {
+                    let slot = match slots.get(name) {
+                        Some(&slot) => slot,
+                        None => {
+                            let slot = names.slot(name)?;
+                            slots.insert(name, slot);
+                            slot
+                        }
+                    };
+                    names.push_slot(slot);
+                    Ok(())
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            single_column_block("values", &mut by_slot, rows.len()),
+            single_column_block("values", &mut by_value, rows.len()),
+            "round {round}"
+        );
+        by_value.clear();
+        by_slot.clear();
+    }
+}
+
+#[test]
 fn array_slice_lc_preserves_order_through_growth_and_clear() {
     let mut rows: Vec<Vec<u64>> = [0, 1, 7, 8, 15, 16, 31, 32, 33, 63, 64, 65]
         .into_iter()

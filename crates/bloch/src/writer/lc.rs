@@ -191,20 +191,28 @@ impl<Inner: LcColumn, S: BuildHasher + Default> Dictionary<Inner, S> {
         }
     }
 
-    /// `write` appends `value` to the inner column; it runs only on a dictionary miss.
-    fn write<V>(&mut self, value: V, write: impl FnOnce(&mut Inner, V) -> Result<()>) -> Result<()>
+    fn slot<V>(&mut self, value: V, write: impl FnOnce(&mut Inner, V) -> Result<()>) -> Result<u32>
     where
         V: LcKey<Owned = Inner::Key>,
         Inner::Key: Borrow<V::Borrowed>,
     {
         if let Some(&index) = self.slots.get(value.as_borrowed().borrow()) {
-            self.indices.push(index);
-            return Ok(());
+            return Ok(index);
         }
         let index = u32::try_from(self.slots.len() + usize::from(self.nullable))?;
         self.slots.insert(value.into_owned(), index);
+        write(&mut self.inner, value)?;
+        Ok(index)
+    }
+
+    fn write<V>(&mut self, value: V, write: impl FnOnce(&mut Inner, V) -> Result<()>) -> Result<()>
+    where
+        V: LcKey<Owned = Inner::Key>,
+        Inner::Key: Borrow<V::Borrowed>,
+    {
+        let index = self.slot(value, write)?;
         self.indices.push(index);
-        write(&mut self.inner, value)
+        Ok(())
     }
 
     fn write_slice<V>(
@@ -371,6 +379,27 @@ lc_writer!(
     "LowCardinality(Nullable(",
     "))"
 );
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LcSlot(u32);
+
+impl<Inner: LcColumn, S: BuildHasher + Default> Lc<Inner, S> {
+    pub fn slot<'a>(&mut self, value: Inner::Value<'a>) -> Result<LcSlot>
+    where
+        Inner::Value<'a>: LcKey<Owned = Inner::Key>,
+        Inner::Key: Borrow<<Inner::Value<'a> as LcKey>::Borrowed>,
+    {
+        self.dict.slot(value, Inner::write).map(LcSlot)
+    }
+
+    pub fn push_slot(&mut self, slot: LcSlot) {
+        debug_assert!(
+            (slot.0 as usize) < self.dict.dictionary_size(),
+            "slot is older than the last `clear`"
+        );
+        self.dict.indices.push(slot.0);
+    }
+}
 
 impl<'a, Inner> DefaultWriter<'a> for reader::Lc<'a, Inner>
 where

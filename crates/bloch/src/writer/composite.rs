@@ -131,7 +131,7 @@ impl<Values: ColumnWriter> Array<Values> {
         self.write_with(values, Values::write)
     }
 
-    fn write_with<T>(
+    pub fn write_with<T>(
         &mut self,
         values: impl IntoIterator<Item = T>,
         mut write_value: impl FnMut(&mut Values, T) -> Result<()>,

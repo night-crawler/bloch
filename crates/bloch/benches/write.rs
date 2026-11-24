@@ -11,7 +11,7 @@ use bloch::reader::{
     Array, Bool, DateTime, F64, Ipv6, Lc, LcNullable, LcNullableTrustedStr, LcTrustedStr, Nullable,
     U32, U64, U128, Uuid,
 };
-use bloch::writer::Row;
+use bloch::writer::{self, Row, ValueWriter as _};
 use bloch::{BlockWriter, FromBlock, WriteBlock, parse::block::parse_many};
 use clickhouse::rowbinary::{de::deserialize_row_without_validation, ser::serialize_row_binary};
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
@@ -174,6 +174,88 @@ where
     Ok(bytes)
 }
 
+/// The two kind columns alone, with the fixture's skew and array boundaries. `names` hashes
+/// every value. `slots` is a caller that knows its kinds as small integers: it asks for the
+/// dictionary slot of a kind once and then appends that slot.
+fn bench_kind_slots(c: &mut Criterion) {
+    let testdata = concat!(env!("CARGO_MANIFEST_DIR"), "/benches/testdata/");
+    let rb_data = fs::read(format!("{testdata}benchmark_sample.rb")).expect("RowBinary fixture");
+    let rows = rowbinary_rows(&rb_data).expect("RowBinary fixture decodes");
+
+    let mut kinds = Vec::new();
+    let mut kind_id = |kind| {
+        kinds
+            .iter()
+            .position(|&known| known == kind)
+            .unwrap_or_else(|| {
+                kinds.push(kind);
+                kinds.len() - 1
+            })
+    };
+    let event_kinds: Vec<_> = rows.iter().map(|row| row.kind).collect();
+    let event_kind_ids: Vec<_> = event_kinds.iter().map(|&kind| kind_id(kind)).collect();
+    let frame_kinds: Vec<_> = rows.iter().map(|row| row.frame_kinds.as_slice()).collect();
+    let frame_kind_ids: Vec<Vec<_>> = frame_kinds
+        .iter()
+        .map(|row| row.iter().map(|&kind| kind_id(kind)).collect())
+        .collect();
+    let slot =
+        |col: &mut writer::Lc<writer::Str>, slots: &mut [Option<writer::LcSlot>], id: usize| {
+            let slot = match slots[id] {
+                Some(slot) => slot,
+                None => *slots[id].insert(col.slot(kinds[id])?),
+            };
+            col.push_slot(slot);
+            bloch::Result::Ok(())
+        };
+
+    let mut group = c.benchmark_group("write_kind_slots");
+    group.throughput(Throughput::Elements(event_kinds.len() as u64));
+    group.bench_function("event_kind/names", |b| {
+        b.iter(|| {
+            let mut col = writer::Lc::<writer::Str>::default();
+            for &kind in black_box(&event_kinds) {
+                col.write(kind).unwrap();
+            }
+            black_box(&col);
+        })
+    });
+    group.bench_function("event_kind/slots", |b| {
+        b.iter(|| {
+            let mut col = writer::Lc::<writer::Str>::default();
+            let mut slots = vec![None; kinds.len()];
+            for &id in black_box(&event_kind_ids) {
+                slot(&mut col, &mut slots, id).unwrap();
+            }
+            black_box(&col);
+        })
+    });
+    group.throughput(Throughput::Elements(
+        frame_kinds.iter().map(|row| row.len() as u64).sum(),
+    ));
+    group.bench_function("frame_kind/names", |b| {
+        b.iter(|| {
+            let mut col = writer::Array::<writer::Lc<writer::Str>>::default();
+            for &row in black_box(&frame_kinds) {
+                col.write(row).unwrap();
+            }
+            black_box(&col);
+        })
+    });
+    group.bench_function("frame_kind/slots", |b| {
+        b.iter(|| {
+            let mut col = writer::Array::<writer::Lc<writer::Str>>::default();
+            let mut slots = vec![None; kinds.len()];
+            for row in black_box(&frame_kind_ids) {
+                col.write_with(row, |col, &id| slot(col, &mut slots, id))
+                    .unwrap();
+            }
+            black_box(&col);
+        })
+    });
+    group.finish();
+}
+
 fn bench_writers(c: &mut Criterion) {
     let testdata = concat!(env!("CARGO_MANIFEST_DIR"), "/benches/testdata/");
     let rb_data = fs::read(format!("{testdata}benchmark_sample.rb")).expect("RowBinary fixture");
@@ -269,6 +351,6 @@ criterion_group! {
         .warm_up_time(Duration::from_secs(5))
         .measurement_time(Duration::from_secs(20))
         .sample_size(20);
-    targets = bench_writers
+    targets = bench_writers, bench_kind_slots
 }
 criterion_main!(benches);
