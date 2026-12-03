@@ -2,7 +2,6 @@ use std::net::Ipv6Addr;
 
 use chrono::Utc;
 
-/// The `benchmark_sample` row as `clickhouse-rs` sees it over RowBinary.
 #[derive(clickhouse::Row, serde::Serialize, serde::Deserialize, Debug)]
 pub struct BenchmarkSample<'a> {
     #[serde(with = "clickhouse::serde::uuid")]

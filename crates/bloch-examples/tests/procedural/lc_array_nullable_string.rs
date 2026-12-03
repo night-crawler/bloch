@@ -30,13 +30,6 @@ fn lc_array_nullable_string() -> TestResult {
     let buf = std::fs::read(crate::common::fixture("array_lc_nullable_string.native"))?;
     let (_, block) = parse_single(&buf)?;
 
-    // 0,"['apple', 'banana', NULL]"
-    // 1,"[NULL, 'date', 'elderberry']"
-    // 2,"['fig', NULL, 'honeydew']"
-    // 3,[NULL]
-    // 4,[]
-    // 5,"['lemon', NULL, 'mango']"
-
     let expected_arrays = [
         vec![Some("apple"), Some("banana"), None],
         vec![None, Some("date"), Some("elderberry")],

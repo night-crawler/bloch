@@ -34,14 +34,6 @@ fn dynamic_arr() -> TestResult {
     let data = std::fs::read(crate::common::fixture("dynamic_arr.native"))?;
     let (_, block) = parse_single(&data)?;
 
-    // │  0 │ [1,2,3]                                       │
-    // │  1 │ ['a','b','c']                                 │
-    // │  2 │ [true,false,true]                             │
-    // │  3 │ [1.23,4.5600000000000005,7.89]                │
-    // │  4 │ ['2023-01-01','2023-01-02']                   │
-    // │  5 │ ['2023-01-01 12:00:00','2023-01-02 12:00:00'] │
-    // │  6 │ ['{"sample":true}']                           │
-
     let marker = &block.markers[1];
 
     assert_eq!(block.num_rows, 7, "Expected 7 rows in dynamic_arr");

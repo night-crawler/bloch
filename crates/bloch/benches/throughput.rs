@@ -4,10 +4,15 @@ use std::{fs, hint::black_box, time::Duration};
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+#[path = "common/arena.rs"]
+mod arena;
+#[path = "common/collect_arrays.rs"]
+mod collect_arrays;
 mod common;
 #[path = "common/consume.rs"]
 mod consume;
 
+use bloch::FromBlock as _;
 use bloch::parse::block::parse_many;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use testresult::TestResult;
@@ -42,6 +47,9 @@ fn bench_throughput(c: &mut Criterion) {
         b.iter(|| consume_all(black_box(&native_data)).unwrap())
     });
     group.finish();
+
+    let cols = common::BenchmarkCols::from_block(&blocks[0]).expect("benchmark schema");
+    collect_arrays::bench_frame_kinds(c, cols.frame_kinds);
 }
 
 criterion_group! {

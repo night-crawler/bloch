@@ -4,8 +4,7 @@ use bloch::parse::block::parse_single;
 use bloch::reader::I64;
 
 const _SQL: &str = r#"
--- The authoring table used `id Int64 default rand()`; the ids below are the
--- values the committed fixture was generated with.
+-- We keep the original rand() IDs so this query reproduces the fixture's row order.
 drop table if exists array_sample;
 
 create table array_sample

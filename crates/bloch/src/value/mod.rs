@@ -51,7 +51,7 @@ pub use string::*;
 #[derive(Debug, Clone)]
 pub enum Value<'a> {
     /// A NULL row of `Nullable`, `Variant`, `Dynamic` or `LowCardinality(Nullable(..))`, or a
-    /// value of type `Nothing`. Never an empty array: those are typed slices.
+    /// value of type `Nothing`. Empty arrays keep their element type as empty slices.
     Empty,
     Bool(bool),
     Int8(i8),
@@ -86,7 +86,7 @@ pub enum Value<'a> {
     Ipv4(Ipv4Addr),
     Ipv6(&'a Ipv6Data),
 
-    /// A slice of `Array(Nothing)` (CH: [])
+    /// A slice of `Nothing` elements, as in the ClickHouse array literal `[]`.
     NothingSlice,
     StringSlice(&'a [&'a BStr]),
     BoolSlice(&'a [u8]),
@@ -520,7 +520,6 @@ where
     fn try_from(value: Value<'a>) -> Result<Self, Self::Error> {
         match value {
             Value::Map { mark, index } => {
-                // Resolve (start, end) for the requested row in the Map column
                 let Some((start, end)) = mark.offsets.offset_indices(index)? else {
                     return Err(Error::IndexOutOfBounds(index, "Map"));
                 };

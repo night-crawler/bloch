@@ -131,6 +131,8 @@ impl<Values: ColumnWriter> Array<Values> {
         self.write_with(values, Values::write)
     }
 
+    /// Appends one array. On success, `write_value` must append exactly one element
+    /// per call so the next row starts at the correct offset.
     pub fn write_with<T>(
         &mut self,
         values: impl IntoIterator<Item = T>,
@@ -178,8 +180,8 @@ impl<Values: ColumnWriter> ColumnWriter for Array<Values> {
         self.values.flush()
     }
 
-    /// We reserve only for offsets: how many elements the rows will hold is unknown.
     fn reserve(&mut self, rows: usize) {
+        // Each row needs one offset. The element count depends on the array lengths.
         self.offsets.reserve(rows);
     }
 
@@ -449,8 +451,11 @@ where
 }
 
 impl<V: VariantValue> ColumnWriter for Variant<V> {
-    /// Panics unless the elements are declared in ClickHouse's order (sorted by type name),
-    /// as the discriminators would otherwise name the wrong elements.
+    /// # Panics
+    ///
+    /// Panics if an unnamed `Variant` lists elements out of ClickHouse type-name order.
+    /// ClickHouse reads `Int64` at discriminator zero even if the writer lists `String` first
+    /// in `Variant(String, Int64)`.
     fn type_name(&self) -> Cow<'static, str> {
         if let Some(name) = V::TYPE_NAME {
             return name.into();

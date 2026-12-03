@@ -45,7 +45,7 @@ insert into empty_arrays values
 select * from empty_arrays order by id format Native;
 "#;
 
-// `a_v` has no elements, so no payload is ever read.
+// The fixture has no elements in `a_v`, so the test never reads these payloads.
 #[expect(dead_code)]
 #[derive(FromVariant)]
 enum Elem<'a> {
@@ -53,7 +53,7 @@ enum Elem<'a> {
     String(&'a str),
 }
 
-// Payload sizes follow the mirrored `Variant(Array(Int64), Int64)`.
+// Keep the array iterator inline to match the derived reader's payload type.
 #[expect(clippy::large_enum_variant)]
 #[derive(FromVariant)]
 enum Var<'a> {
@@ -108,9 +108,8 @@ fn render(value: Value<'_>) -> String {
     }
 }
 
-/// Every array in the block is `[]`, so ClickHouse serialized each element column with 0 rows.
-/// Typed readers still bind to them, and `[]` stays distinct from NULL in the Variant/Dynamic
-/// columns.
+// ClickHouse writes zero rows to the element columns when every array is empty.
+// The reader still needs their types to return a typed empty array for each row.
 #[test]
 fn reads_empty_arrays() -> Result<(), Box<dyn std::error::Error>> {
     let data = std::fs::read(crate::common::fixture("empty_arrays.native"))?;

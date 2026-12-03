@@ -28,14 +28,6 @@ fn bfloat16_array_sample() -> TestResult {
     let data = std::fs::read(crate::common::fixture("bfloat16_array_sample.native"))?;
     let (_, block) = parse_single(&data)?;
 
-    //    ┌─id─┬─arr_bf16─────────────────┐
-    // 1. │  0 │ [3.125,2.703125,1.40625] │
-    // 2. │  1 │ [0.57421875,1.6171875]   │
-    // 3. │  2 │ [2.234375]               │
-    // 4. │  3 │ []                       │
-    // 5. │  4 │ [1.4140625,3.140625]     │
-    //    └────┴──────────────────────────┘
-
     let expected = [
         vec![
             bf16::from_f32(3.125),

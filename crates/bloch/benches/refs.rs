@@ -147,10 +147,7 @@ fn native_read(input: &[u8]) -> TestResult<()> {
     Ok(())
 }
 
-// Both derived benchmarks parse the same Native input and construct the same
-// `BenchmarkSample`. `BenchmarkCols::iter_blocks` calls the generated
-// `BenchmarkCols::try_read`, which returns a `BenchmarkColsItem` containing
-// every field before the five owned `Vec` conversions allocate.
+// We collect the same five arrays in both derived benchmarks so neither skips their allocations.
 fn native_derive_read(input: &[u8]) -> TestResult<()> {
     let blocks = parse_many(input)?;
 
@@ -199,11 +196,8 @@ fn native_derive_read(input: &[u8]) -> TestResult<()> {
     Ok(())
 }
 
-// This variant bypasses `BlocksRows` and the generated `BenchmarkCols::try_read`,
-// but still uses each field reader's `TryRead::try_read`. Rust evaluates the
-// `BenchmarkSample` field initializers in order, so array collection and its
-// allocations occur between reads of later `BenchmarkCols` fields. It measures
-// this interleaved read-and-convert ordering rather than an allocation-free decoder.
+// Direct field access lets us collect each array before reading the next field.
+// The row iterator reads all field handles first.
 fn native_derive_direct_read(input: &[u8]) -> TestResult<()> {
     use bloch::reader::TryRead as _;
 

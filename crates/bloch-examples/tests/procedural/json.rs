@@ -41,22 +41,7 @@ fn json() -> TestResult {
     let data = std::fs::read(crate::common::fixture("json.native"))?;
     let (_, block) = parse_single(&data)?;
 
-    //    ┌─id─┬─json──────────────────────────────────────────────────────────┐
-    //  1. │  0 │ {"key":"value"}                                               │
-    //  2. │  1 │ {"array":["1","2","3"]}                                       │
-    //  3. │  2 │ {"nested":{"a":"1","b":"2"}}                                  │
-    //  4. │  3 │ {"boolean":true}                                              │
-    //  5. │  4 │ {}                                                            │
-    //  6. │  5 │ {"date":"2023-01-01"}                                         │
-    //  7. │  6 │ {"datetime":"2023-01-01T12:00:00Z"}                           │
-    //  8. │  7 │ {"array":{"haha":true}}                                       │
-    //  9. │  8 │ {"complex":{"nested":{"array":["1","2","3"],"value":"test"}}} │
-    // 10. │  9 │ {}                                                            │
-    // 11. │ 10 │ {"empty_array":[]}                                            │
-    // 12. │ 11 │ {"mixed_types":["1","string","true",null]}                    │
-    // 13. │ 12 │ {"uuid":"bb679be2-e161-4e5e-b09b-d66f3ed12464"}               │
-    //     └────┴───────────────────────────────────────────────────────────────┘
-
+    // A JSON null and an empty object contribute no paths; an empty array contributes one.
     let expected_paths = &[
         ["key"].as_slice(),
         ["array"].as_slice(),

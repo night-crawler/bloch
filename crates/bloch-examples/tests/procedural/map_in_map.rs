@@ -30,13 +30,6 @@ fn map_in_map() -> TestResult {
     let buf = std::fs::read(crate::common::fixture("map_in_map.native"))?;
     let (_, block) = parse_single(&buf)?;
 
-    // 0,"{'a': {'x': 'apple', 'y': 'banana'}, 'b': {'z': 'cherry'}}"
-    // 1,{'c': {'d': 'date'}}
-    // 2,"{'e': {'g': 'elderberry'}, 'f': {'h': 'fig', 'i': 'grape'}}"
-    // 3,{'j': {'k': 'kiwi'}}
-    // 4,{}
-    // 5,"{'l': {'n': 'lemon'}, 'm': {'o': 'mango', 'p': 'nectarine'}}"
-
     let expected = [
         HashMap::from([
             ("a", HashMap::from([("x", "apple"), ("y", "banana")])),

@@ -40,8 +40,7 @@ insert into variant_arr (id, variant) values
 select * from variant_arr order by id format Native;
 "#;
 
-// Variant alternatives follow ClickHouse's canonical type order:
-// Array(UInt64), JSON, String, UInt64.
+// ClickHouse assigns variant tags in canonical type order.
 #[derive(FromVariant)]
 enum VariantValue<'a> {
     Array(ArrayIter<'a, U64<'a>>),

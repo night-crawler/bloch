@@ -63,6 +63,7 @@ pub fn dynamic<'a>(ctx: &ParseContext<'a>) -> IResult<&'a [u8], DynamicHeader<'a
         type_names.push(t);
     }
     type_names.push("SharedVariant");
+    // Variant assigns discriminators in type-name order, including the implicit SharedVariant.
     // https://github.com/ClickHouse/clickhouse-go/blob/a27396fbf07ca38de1d452c5b366b3a37ce45f56/lib/column/dynamic.go#L366
     type_names.sort_unstable();
 
@@ -75,8 +76,7 @@ pub fn dynamic<'a>(ctx: &ParseContext<'a>) -> IResult<&'a [u8], DynamicHeader<'a
 
     debug!("Dynamic types: {types:?}");
 
-    // No statistics precede the Variant prefix: `NativeWriter` leaves `write_statistics` at
-    // `StatisticsMode::NONE`.
+    // NativeWriter omits statistics, so the Variant prefix follows the type names.
     let headers;
     (input, headers) = variant(&ctx.fork(input), &types)?;
 
@@ -151,13 +151,8 @@ pub fn lc<'a>(ctx: &ParseContext<'a>) -> IResult<&'a [u8], TypeHeader<'a>> {
     })
 }
 
-// Reads what `SerializationObject::serializeBinaryBulkStatePrefix` writes for V1/V2, in order:
-//   1. structure: version, [V1: max dynamic paths], num dynamic paths, dynamic path names;
-//   2. the prefix of every typed path, in name order;
-//   3. for every dynamic path, in name order, a complete `Dynamic` prefix
-//      (`SerializationDynamic::serializeBinaryBulkStatePrefix`, which in turn nests the
-//      `Variant` prefix: mode + every variant's prefix);
-//   4. the shared data prefix.
+// SerializationObject writes dynamic path names first, then prefixes for typed paths,
+// then prefixes for dynamic paths. Within each group, prefixes follow name order.
 pub fn json<'a>(
     ctx: &ParseContext<'a>,
     typed_paths: &[Field<'a>],
@@ -209,7 +204,7 @@ pub fn json<'a>(
         (input, header) = dynamic(&ctx.fork(input))?;
         col_headers.push(JsonColumnHeader::Dynamic(header));
     }
-    // The shared data prefix is that of `Map(String, String)`, which is empty.
+    // Shared data uses Map(String, String), so its prefix consumes no bytes.
 
     Ok((input, JsonHeader { paths, col_headers }))
 }

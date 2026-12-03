@@ -7,95 +7,16 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[path = "common/sample.rs"]
 mod sample;
 
-use bloch::reader::{
-    Array, Bool, DateTime, F64, Ipv6, Lc, LcNullable, LcNullableTrustedStr, LcTrustedStr, Nullable,
-    U32, U64, U128, Uuid,
-};
 use bloch::writer::{self, Row, ValueWriter as _};
-use bloch::{BlockWriter, FromBlock, WriteBlock, parse::block::parse_many};
+use bloch::{BlockWriter, parse::block::parse_many};
 use clickhouse::rowbinary::{de::deserialize_row_without_validation, ser::serialize_row_binary};
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use testresult::TestResult;
 
-use crate::sample::BenchmarkSample;
+include!("common/write_sample.rs");
 
 const ROWS: usize = 1_000_000;
-/// Rows per batch: each batch gets a fresh unsized writer and output buffer.
 const BATCH_ROWS: usize = 300_000;
-
-/// `benchmark_sample_lc`: every repetitive column is `LowCardinality`, including the UUID,
-/// DateTime, Float64, UInt32, IPv6 scalars and the UInt128/UInt64 frame arrays.
-#[derive(FromBlock, WriteBlock, Copy, Clone)]
-struct LcCols<'a> {
-    project: Lc<'a, Uuid<'a>>,
-    kind: LcTrustedStr<'a>,
-    timestamp: Lc<'a, DateTime<'a>>,
-    count: Lc<'a, F64<'a>>,
-    rate_hz: Lc<'a, U32<'a>>,
-
-    host: LcNullableTrustedStr<'a>,
-    thread: LcNullableTrustedStr<'a>,
-    pod: LcNullableTrustedStr<'a>,
-    container: LcNullableTrustedStr<'a>,
-    namespace: LcNullableTrustedStr<'a>,
-    version: LcNullableTrustedStr<'a>,
-    kernel: LcNullableTrustedStr<'a>,
-
-    host_ip: LcNullable<'a, Ipv6<'a>>,
-
-    service: LcNullableTrustedStr<'a>,
-    tags: Array<'a, LcTrustedStr<'a>>,
-    exe: LcNullableTrustedStr<'a>,
-
-    #[col(name = "frames.kind")]
-    frame_kinds: Array<'a, LcTrustedStr<'a>>,
-
-    #[col(name = "frames.symbolized")]
-    frame_symbolized: Array<'a, Bool<'a>>,
-
-    #[col(name = "frames.file_id")]
-    frame_file_ids: Array<'a, Lc<'a, U128<'a>>>,
-
-    #[col(name = "frames.addr")]
-    frame_addrs: Array<'a, Lc<'a, U64<'a>>>,
-}
-
-/// `benchmark_sample`: `LowCardinality` on strings only; the UUID/DateTime/Float64/UInt32/IPv6
-/// scalars and the frame arrays are plain.
-#[derive(FromBlock, WriteBlock, Copy, Clone)]
-struct PlainCols<'a> {
-    project: Uuid<'a>,
-    kind: LcTrustedStr<'a>,
-    timestamp: DateTime<'a>,
-    count: F64<'a>,
-    rate_hz: U32<'a>,
-
-    host: LcNullableTrustedStr<'a>,
-    thread: LcNullableTrustedStr<'a>,
-    pod: LcNullableTrustedStr<'a>,
-    container: LcNullableTrustedStr<'a>,
-    namespace: LcNullableTrustedStr<'a>,
-    version: LcNullableTrustedStr<'a>,
-    kernel: LcNullableTrustedStr<'a>,
-
-    host_ip: Nullable<'a, Ipv6<'a>>,
-
-    service: LcNullableTrustedStr<'a>,
-    tags: Array<'a, LcTrustedStr<'a>>,
-    exe: LcNullableTrustedStr<'a>,
-
-    #[col(name = "frames.kind")]
-    frame_kinds: Array<'a, LcTrustedStr<'a>>,
-
-    #[col(name = "frames.symbolized")]
-    frame_symbolized: Array<'a, Bool<'a>>,
-
-    #[col(name = "frames.file_id")]
-    frame_file_ids: Array<'a, U128<'a>>,
-
-    #[col(name = "frames.addr")]
-    frame_addrs: Array<'a, U64<'a>>,
-}
 
 fn rowbinary_rows(mut input: &[u8]) -> TestResult<Vec<BenchmarkSample<'_>>> {
     let mut rows = Vec::new();
@@ -104,40 +25,6 @@ fn rowbinary_rows(mut input: &[u8]) -> TestResult<Vec<BenchmarkSample<'_>>> {
     }
     Ok(rows)
 }
-
-// Both layouts accept the same ordinary values. Arrays borrow materialized Vecs;
-// there are no Native readers, dictionary lookups, or array allocations on input.
-macro_rules! value_rows {
-    ($($row:ident),+ $(,)?) => {$(
-        impl<'a> From<&'a BenchmarkSample<'_>> for $row<'a> {
-            fn from(value: &'a BenchmarkSample<'_>) -> Self {
-                Self {
-                    project: value.project,
-                    kind: value.kind,
-                    timestamp: value.timestamp,
-                    count: value.count,
-                    rate_hz: value.rate_hz,
-                    host: value.host,
-                    thread: value.thread,
-                    pod: value.pod,
-                    container: value.container,
-                    namespace: value.namespace,
-                    version: value.version,
-                    kernel: value.kernel,
-                    host_ip: value.host_ip,
-                    service: value.service,
-                    tags: &value.tags,
-                    exe: value.exe,
-                    frame_kinds: &value.frame_kinds,
-                    frame_symbolized: &value.frame_symbolized,
-                    frame_file_ids: &value.frame_file_ids,
-                    frame_addrs: &value.frame_addrs,
-                }
-            }
-        }
-    )+};
-}
-value_rows!(LcColsRow, PlainColsRow);
 
 fn write_rowbinary(rows: &[BenchmarkSample<'_>]) -> TestResult<usize> {
     let mut input = rows.iter().cycle().take(ROWS);
@@ -152,8 +39,6 @@ fn write_rowbinary(rows: &[BenchmarkSample<'_>]) -> TestResult<usize> {
     Ok(bytes)
 }
 
-/// Fresh unsized writer and output allocation per batch, as in the ingest cache's
-/// mem::take/encode/drop lifecycle. No source-derived capacity hints or buffer reuse.
 fn write_native<R>(rows: &[R], mut observe: impl FnMut(&[u8])) -> TestResult<usize>
 where
     R: Row + Copy,
@@ -161,6 +46,8 @@ where
 {
     let mut input = rows.iter().copied().cycle().take(ROWS);
     let mut bytes = 0;
+    // The ingest cache drops each writer after encoding a batch. We start fresh
+    // here so the benchmark includes the allocations the cache pays for.
     for _ in 0..ROWS.div_ceil(BATCH_ROWS) {
         let mut writer = BlockWriter::<R::Writer>::new();
         for row in input.by_ref().take(BATCH_ROWS) {
@@ -174,9 +61,6 @@ where
     Ok(bytes)
 }
 
-/// The two kind columns alone, with the fixture's skew and array boundaries. `names` hashes
-/// every value. `slots` is a caller that knows its kinds as small integers: it asks for the
-/// dictionary slot of a kind once and then appends that slot.
 fn bench_kind_slots(c: &mut Criterion) {
     let testdata = concat!(env!("CARGO_MANIFEST_DIR"), "/benches/testdata/");
     let rb_data = fs::read(format!("{testdata}benchmark_sample.rb")).expect("RowBinary fixture");
@@ -264,8 +148,7 @@ fn bench_writers(c: &mut Criterion) {
     let lc_rows: Vec<_> = rows.iter().map(LcColsRow::from).collect();
     let plain_rows: Vec<_> = rows.iter().map(PlainColsRow::from).collect();
 
-    // Untimed preflight: check every emitted value, including the final partial
-    // batch, against the ordinary input rows. Only output is decoded here.
+    // We check the encoded blocks before timing so decoding doesn't count as write time.
     macro_rules! scalar {
         ($actual:ident, $expected:ident, $($field:ident),+ $(,)?) => {$(
             assert_eq!($actual.$field, $expected.$field, stringify!($field));

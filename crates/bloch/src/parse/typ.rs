@@ -1,4 +1,3 @@
-/// Deliberately doesn't support escaping because it's pain in `derive` and pain in general.
 use std::hint::cold_path;
 use std::str::{FromStr, from_utf8};
 
@@ -91,10 +90,7 @@ fn parse_decimal_type(input: &[u8]) -> IResult<&[u8], Type<'_>> {
     Ok((input, typ))
 }
 
-/// `Decimal32(S)` | `Decimal64(S)` | `Decimal128(S)` | `Decimal256(S)`: the precision is the
-/// type's maximum (`createExact` in `DataTypesDecimal.cpp`), so `S` is the only argument and must
-/// not exceed it. `NativeWriter` normalizes these to `Decimal(P, S)`, so they only appear in
-/// hand-written type strings.
+// In a name such as Decimal64(S), the storage width supplies the precision.
 fn parse_decimal_sized<'a>(input: &'a [u8]) -> IResult<&'a [u8], Type<'a>> {
     type Ctor<'a> = fn(u8) -> Type<'a>;
     let (input, (ctor, max_precision)) = preceded(
@@ -232,8 +228,7 @@ fn parse_tuple(input: &[u8]) -> IResult<&[u8], Type<'_>> {
             tag("Tuple"),
             delimited(
                 ws(char('(')),
-                // `SELECT tuple()` case
-                // so not separated_list1
+                // SELECT tuple() produces Tuple() with no element types.
                 separated_list0(ws(char(',')), parse_type),
                 ws(char(')')),
             ),
@@ -243,7 +238,6 @@ fn parse_tuple(input: &[u8]) -> IResult<&[u8], Type<'_>> {
     .parse(input)
 }
 
-/// `Time64(P)`; `DataTypeTime64` rejects a timezone argument, so none is parsed.
 fn parse_time64(input: &[u8]) -> IResult<&[u8], Type<'_>> {
     map(
         preceded(
@@ -481,9 +475,7 @@ fn parse_lowcardinality(input: &[u8]) -> IResult<&[u8], Type<'_>> {
 
 /// `SimpleAggregateFunction(f, T)` | `SimpleAggregateFunction(f(params), T)` -> `T`.
 fn parse_simple_aggregate_function(input: &[u8]) -> IResult<&[u8], Type<'_>> {
-    // `DataTypeCustomSimpleAggregateFunction` is a custom name over `T`, serialized as `T`
-    // (`create()` in `DataTypeCustomSimpleAggregateFunction.cpp` builds a `DataTypeCustomDesc`
-    // with a null serialization), so nothing of `f` or `params` survives into the wire format.
+    // SimpleAggregateFunction(f, T) stores plain T values, even when f takes parameters.
     preceded(
         tag("SimpleAggregateFunction"),
         delimited(
@@ -616,6 +608,7 @@ fn parse_enum16(input: &[u8]) -> IResult<&[u8], Type<'_>> {
     .parse(input)
 }
 
+// Quoted names end at the next delimiter; we don't interpret escape sequences.
 pub fn parse_type(input: &[u8]) -> IResult<&[u8], Type<'_>> {
     alt((
         parse_lowcardinality,
@@ -672,7 +665,6 @@ mod tests {
         assert!(parse_decimal_sized(b"Decimal64(19)").is_err());
         assert!(parse_decimal_sized(b"Decimal128(39)").is_err());
         assert!(parse_decimal_sized(b"Decimal256(77)").is_err());
-        // `Decimal32(P, S)` is not a ClickHouse type: `Decimal32` takes the scale only.
         assert!(parse_decimal_sized(b"Decimal32(9, 3)").is_err());
     }
 

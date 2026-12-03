@@ -1,14 +1,11 @@
-//! Type names as ClickHouse emits them in `Native` block headers.
-
 use bloch::mark::Mark;
 use bloch::parse::block::parse_single;
 use bloch::value::{ArraySliceIterator, TupleSliceIterator, Value, VariantSliceIterator};
 use testresult::TestResult;
 
 const _SQL: &str = r#"
--- Geometry / MultiPoint: MultiPoint is unknown to ClickHouse 26.3 and older
--- (including 25.3), so both the server and the client must be 26.8+;
--- reproduced on ClickHouse 26.8.2.7.
+-- Use ClickHouse 26.8+ for both client and server: 26.3 and older lack MultiPoint.
+-- We reproduced this fixture with 26.8.2.7.
 
 drop table if exists geometry_sample;
 
@@ -54,9 +51,7 @@ fn geometry_is_a_variant_in_discriminator_order() -> TestResult {
     let geo = block.mark("geo")?;
     assert!(matches!(geo, Mark::Variant(_)), "{geo:?}");
 
-    // Rows are inserted as Point, LineString, MultiLineString, Polygon, MultiPolygon, Ring,
-    // MultiPoint, NULL: each resolves to its own shape only if the discriminators map to
-    // LineString=0, MultiLineString=1, MultiPolygon=2, Point=3, Polygon=4, Ring=5, MultiPoint=6.
+    // The first row contains a Point, whose Native Geometry tag is 3.
     assert_eq!(<(f64, f64)>::try_from(geo.get(0)?.unwrap())?, (1.0, 2.0));
     assert_eq!(
         points(geo.get(1)?.unwrap().try_into()?)?,

@@ -3,6 +3,8 @@
 A zero-copy-ish parser for the ClickHouse `Native` format. It does not talk to ClickHouse itself, so you need to get the
 bytes using some existing client, i.e., `clickhouse-client` a dump, whatever.
 
+The workspace requires Rust 1.100 or later.
+
 ## Why this exists
 
 Quite often, perf problems come from strings/interning and all the related topics. When you request a ton of data from
@@ -92,7 +94,6 @@ use bloch::{BStr, BlocksIterator, parse::block::parse_many, value::Value};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let data = std::fs::read("testdata/example.native")?;
 
-    // Now we know the schema in blocks.
     let mut blocks = parse_many(&data)?;
 
     // Reorder columns so we know what to expect during parsing.
@@ -121,8 +122,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-        // Fat Value TryFrom path for Variant(Array(Int64), Int64, String).
-        // Variant is implicitly nullable; a NULL row is Value::Empty.
+        // ClickHouse permits NULL in every Variant, even without a Nullable wrapper.
         let payload = match payload.get(i)?.expect("valid row index") {
             Value::String(s) => format!("string: {s}"),
             Value::Int64(n) => format!("int: {n}"),
@@ -148,7 +148,7 @@ use bloch::parse::block::parse_many;
 use bloch::reader::{Array, ArrayIter, I64, Map, Str, U32, VariantNullable};
 use bloch::{FromBlock, FromVariant};
 
-// Same order as in Variant(Array(Int64), Int64, String)
+// Match the ClickHouse type order so each discriminator selects the right variant.
 #[derive(FromVariant)]
 enum Payload<'a> {
     Array(ArrayIter<'a, I64<'a>>),
@@ -162,7 +162,7 @@ struct Row<'a> {
     tags: Array<'a, Str<'a>>,
     #[col(name = "attrs")]
     attributes: Map<'a, Str<'a>, Str<'a>>,
-    // Variant is implicitly nullable; `Variant<'a, Payload<'a>>` errors on NULL rows instead.
+    // Use VariantNullable to accept NULL rows.
     payload: VariantNullable<'a, Payload<'a>>,
 }
 
@@ -211,7 +211,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for i in (0..block.num_rows).rev() {
             let id = cols.id.try_read(i)?;
 
-            // Not interested in the payload for this one, so it's never touched
+            // Checking the ID first lets us skip decoding this row's payload.
             if id == 2 {
                 continue;
             }
@@ -223,7 +223,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 None => "null".to_owned(),
             };
 
-            // Same row again because why not
             let tag_count = cols.tags.try_read(i)?.count();
             println!("id={id} tag_count={tag_count} payload={payload}");
         }
@@ -253,16 +252,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let data = std::fs::read("testdata/activity_hw.native")?;
     let (_, block) = parse_single(&data)?;
 
-    // `BlockWriter::from_reader(&Row::from_block(&block)?)` when a column type carries runtime
-    // parameters, e.g. a FixedString length.
+    // For a runtime parameter such as a FixedString length, use BlockWriter::from_reader.
     let mut writer = BlockWriter::<RowWriter>::with_capacity(block.num_rows);
     for row in Row::rows(&block)? {
         let mut row = row?;
         row.name = "rewritten";
         writer.write(row)?;
     }
-    // `encode` writes into any `io::Write`: a `Vec<u8>`, a `BufWriter<File>`, or a
-    // compressing encoder such as `flate2::write::GzEncoder` / `zstd::Encoder`.
     let mut out = std::io::BufWriter::new(std::fs::File::create("rewritten.native")?);
     writer.encode(&mut out)?;
     std::io::Write::flush(&mut out)?;

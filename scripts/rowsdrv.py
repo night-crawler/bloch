@@ -1,4 +1,4 @@
-"""Shared plumbing for the `scripts/perf_*.py` tools: build and run the `rows` driver."""
+"""Build and run the fixed-work row benchmark for the perf commands."""
 
 import json
 import re
@@ -9,9 +9,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CPU = 4
 DEFAULT_FEATURES = "mimalloc"
-HOT_SYMBOL = "consume::consume_blocks"  # matched as a suffix, see find_symbol
+HOT_SYMBOL = "consume::consume_blocks"
 
-# Path prefixes that only add noise to source-line output.
 _PREFIXES = re.compile(
     r"(?:/home/[^/]+/\.cargo/registry/src/[^/]+/"
     r"|/home/[^/]+/\.rustup/toolchains/[^/]+/lib/rustlib/src/rust/library/"
@@ -61,7 +60,7 @@ def total_rows(stdout: str) -> int:
 
 
 def perf_stat(binary: Path, iters: int, cpu: int, *stat_args: str) -> tuple[int, str]:
-    """Run the driver under `perf stat -x,`; return (rows processed, perf CSV on stderr)."""
+    """Return the total row count and the CSV report from `perf stat`."""
     cmd = ["perf", "stat", "-x,", *stat_args, "--", *driver_cmd(binary, iters, cpu)]
     proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
     if proc.returncode != 0:
@@ -70,7 +69,7 @@ def perf_stat(binary: Path, iters: int, cpu: int, *stat_args: str) -> tuple[int,
 
 
 def parse_counters(csv: str) -> dict[str, float]:
-    """`perf stat -x,` event rows -> {event: value}; unsupported events become NaN."""
+    """Return event counts from `perf stat` CSV, using NaN for unavailable counts."""
     counters: dict[str, float] = {}
     for line in csv.splitlines():
         fields = line.split(",")
@@ -82,7 +81,7 @@ def parse_counters(csv: str) -> dict[str, float]:
 
 
 def find_symbol(binary: Path, suffix: str) -> tuple[str, int, int]:
-    """Locate the function whose demangled name ends with `suffix`; returns (name, start, size)."""
+    """Return the demangled name, start address, and byte size of the unique matching symbol."""
     nm = subprocess.run(["nm", "-C", "-S", str(binary)], capture_output=True, text=True, check=True).stdout
     hits = []
     for line in nm.splitlines():

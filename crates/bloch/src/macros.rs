@@ -83,7 +83,7 @@ macro_rules! define_opt_getters {
     ($( ($suffix:ident, $ret_type:ty) ),+ $(,)?) => {
         paste::paste! {
             $(
-                /// Outer `None`: index out of range. Inner `None`: NULL.
+                /// Returns `None` for an out-of-range index and `Some(None)` for SQL NULL.
                 #[inline(always)]
                 pub fn [<get_opt_ $suffix:lower>](&self, index: usize) -> crate::Result<Option<Option<$ret_type>>> {
                     let Mark::Nullable(nullable) = self else {

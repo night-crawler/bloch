@@ -4,7 +4,6 @@ use bloch::reader::{
     Uuid,
 };
 
-/// `benchmark_sample`: a profiling event, see `testdata/benchmark_sample.sql`.
 #[derive(FromBlock, Copy, Clone)]
 pub struct BenchmarkCols<'a> {
     pub project: Uuid<'a>,

@@ -41,7 +41,6 @@ fn assert_same_values(expected: &ParsedBlock<'_>, actual: &ParsedBlock<'_>) {
     }
 }
 
-/// Reads `block` through `R` and writes it back with a writer built from the reader.
 fn round_trip<'a, R>(block: &'a ParsedBlock<'a>) -> Vec<u8>
 where
     R: FromBlock<'a>,
@@ -137,7 +136,6 @@ fn low_cardinality_slots_encode_like_values() {
     let mut by_value = Array::new(Lc::<Str>::default());
     let mut by_slot = Array::new(Lc::<Str>::default());
     for round in 0..2 {
-        // A slot is reused for every later row, until `clear`.
         let mut slots = std::collections::HashMap::new();
         for row in rows {
             by_value.write(row).unwrap();
@@ -221,7 +219,6 @@ fn array_slice_lc_float_keys_remain_bitwise_under_collisions() {
     bits.extend_from_within(..);
     let values: Vec<_> = bits.iter().copied().map(f64::from_bits).collect();
     writer.write(&values).unwrap();
-    // Repeat a fully populated dictionary, including a short tail.
     writer.write(&values).unwrap();
     let bytes = single_column_block("values", &mut writer, 2);
     let block = parse(&bytes);
@@ -292,7 +289,6 @@ fn fixed_width_slice_keeps_successful_prefix_on_conversion_error() {
     assert_eq!(bytes, [1, 0, 1, 0]);
 }
 
-/// `encode` takes any `io::Write`; a compressing encoder must see the same bytes a `Vec` gets.
 #[test]
 fn encode_streams_into_a_compressing_writer() {
     use std::io::Read as _;
@@ -446,8 +442,6 @@ struct UnsortedRow<'a> {
     v: reader::Variant<'a, Unsorted<'a>>,
 }
 
-/// ClickHouse would reorder `Variant(String, Int64)` to `Variant(Int64, String)` and read the
-/// sub-streams in that order, so the writer refuses to spell it.
 #[test]
 #[should_panic(expected = "sorted by ClickHouse type name")]
 fn variant_elements_must_be_declared_in_clickhouse_order() {
@@ -468,17 +462,17 @@ fn low_cardinality_index_width_follows_dictionary_size() {
             let value = index.to_string();
             writer.write(LcRowItem { value: &value }).unwrap();
         }
-        // Every owner has dropped; a repeated value grows neither dictionary nor index width.
+        // A new allocation with the same contents must not widen the index at the threshold.
         writer
             .write(LcRowItem {
                 value: &String::from("1"),
             })
             .unwrap();
-        // Header, column name and type, 8-byte LowCardinality prefix, then exactly the data.
         let mut overhead = vec![1];
         write_varuint(writer.rows() as u64, &mut overhead);
         write_string(b"value", &mut overhead);
         write_string(b"LowCardinality(String)", &mut overhead);
+        // data_len excludes the 8-byte LowCardinality version prefix.
         let expected_len = overhead.len() + 8 + writer.data_len();
         let mut bytes = Vec::new();
         writer.encode(&mut bytes).unwrap();
@@ -514,7 +508,6 @@ struct HashedLcRow<'a> {
     value: LcStr<'a>,
 }
 
-/// The dictionary hasher is a type parameter; the bytes do not depend on it.
 #[test]
 fn low_cardinality_hasher_is_selectable() {
     let rows = ["b", "a", "b", ""];
@@ -564,8 +557,7 @@ fn row_error_invalidates_the_block() {
     let source = parse(include_bytes!("../../testdata/writer_sample.native"));
     let good = round_trip::<MapRow<'_>>(&source);
     let mut bad = good.clone();
-    // The block ends with the value indices; an index past the dictionary is found only when
-    // the last row's map is iterated, after its key was already written.
+    // Corrupt the last value index so the map write fails after appending its key.
     *bad.last_mut().unwrap() = 200;
     let good = parse(&good);
     let bad = parse(&bad);
@@ -588,7 +580,6 @@ fn row_error_invalidates_the_block() {
         Err(Error::WriteFailed)
     ));
 
-    // The failed block is discarded; the same writer then encodes a complete block.
     assert_eq!(writer.rows(), 0);
     for row in MapRow::rows(&good).unwrap() {
         writer.write(row.unwrap()).unwrap();
@@ -598,8 +589,6 @@ fn row_error_invalidates_the_block() {
     assert_same_values(&good, &parse(&out));
 }
 
-/// `encode` empties the writer: the next block gets fresh dictionaries (slot zero reseeded,
-/// no stale entries) and byte-identical output for identical rows.
 #[test]
 fn writer_is_reusable_after_encode() {
     let source = parse(include_bytes!("../../testdata/writer_sample.native"));
@@ -625,8 +614,6 @@ struct OwnedLcRow<'a> {
     d: reader::Lc<'a, reader::Date<'a>>,
 }
 
-/// Each input owner is dropped before encoding; NULL, empty, and repeated values survive
-/// dictionary reuse and the UInt8/UInt16 index-width boundary.
 #[test]
 fn low_cardinality_owns_short_lived_values_and_reuses_dictionaries() {
     let rows = 907;
@@ -636,6 +623,7 @@ fn low_cardinality_owns_short_lived_values_and_reuses_dictionaries() {
     let mut writer = BlockWriter::<<OwnedLcRowItem<'_> as Row>::Writer>::new();
     for pass in 0..2 {
         for i in 0..rows {
+            // Repeat keys after crossing the UInt8 index limit; use fresh keys in the next block.
             let value = format!("v{pass}-{}", i % 300);
             let nullable = format!("n{pass}-{}", i % 300);
             writer
@@ -680,7 +668,6 @@ fn low_cardinality_owns_short_lived_values_and_reuses_dictionaries() {
     }
 }
 
-/// Dictionary conversion happens within `write`, and a failed value invalidates the block.
 #[test]
 fn low_cardinality_value_error_fails_the_block_at_write() {
     let mut writer = BlockWriter::<<OwnedLcRowItem<'_> as Row>::Writer>::new();
@@ -869,7 +856,6 @@ fn values_that_do_not_fit_the_column_are_rejected() {
     let mut writer = FixedWidthColumn::<DateTime>::default();
     assert!(FromReader::<reader::DateTime<'_>>::write_item(&mut writer, before_epoch).is_err());
 
-    // Precision beyond nanoseconds is an error, not an overflow.
     let mut writer = FixedWidthColumn::new(DateTime64 {
         precision: 10,
         tz: None,
@@ -891,10 +877,9 @@ struct LcFixedRow<'a> {
     addrs: reader::Array<'a, reader::Lc<'a, reader::U64<'a>>>,
 }
 
-/// `LowCardinality` of fixed-size types (`allow_suspicious_low_cardinality_types`): `f64` and
-/// `DateTime` have no `Hash`/`Default`, so the dictionary keys them through `LcKey`.
 #[test]
 fn low_cardinality_of_fixed_size_types_round_trips() {
+    // ClickHouse needs allow_suspicious_low_cardinality_types to produce this fixture.
     let source = parse(include_bytes!("../../testdata/lc_fixed_types.native"));
     let encoded = round_trip::<LcFixedRow<'_>>(&source);
     let output = parse(&encoded);

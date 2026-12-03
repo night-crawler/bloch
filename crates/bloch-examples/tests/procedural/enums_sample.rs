@@ -28,13 +28,6 @@ fn enums_sample() -> TestResult {
     let data = std::fs::read(crate::common::fixture("enums_sample.native"))?;
     let (_, block) = parse_single(&data)?;
 
-    // 0,Red,Foo
-    // 1,Green,Bar
-    // 2,Blue,Foo
-    // 3,Red,Bar
-    // 4,Green,Foo
-    // 5,Blue,Bar
-
     let expected_e8 = ["Red", "Green", "Blue", "Red", "Green", "Blue"];
 
     let e8_marker = &block.markers[1];

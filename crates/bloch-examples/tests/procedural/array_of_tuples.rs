@@ -28,13 +28,6 @@ fn array_of_tuples() -> TestResult {
     let buf = std::fs::read(crate::common::fixture("array_of_tuples.native"))?;
     let (_, block) = parse_single(&buf)?;
 
-    // 0,"[('apple', 1), ('banana', 2), ('cherry', 3)]"
-    // 1,"[('date', 4), ('elderberry', 5)]"
-    // 2,"[('fig', 6), ('grape', 7), ('honeydew', 8)]"
-    // 3,"[('kiwi', 9)]"
-    // 4,[]
-    // 5,"[('lemon', 10), ('mango', 11)]"
-
     let expected_arrays = [
         vec![("apple", 1), ("banana", 2), ("cherry", 3)],
         vec![("date", 4), ("elderberry", 5)],

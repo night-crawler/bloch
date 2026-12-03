@@ -7,7 +7,7 @@ use crate::{Result, reader};
 
 macro_rules! geo {
     ($($name:ident($writer:ty) for $reader:ty => $spelling:literal;)+) => {$(
-        #[doc = concat!("`", $spelling, "`, stored as `", stringify!($writer), "`.")]
+        #[doc = concat!("Accepts the same values as `", stringify!($writer), "` and writes the ClickHouse type name `", $spelling, "`.")]
         #[derive(Default)]
         pub struct $name(pub $writer);
 

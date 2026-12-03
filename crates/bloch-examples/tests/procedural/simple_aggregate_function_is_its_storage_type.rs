@@ -16,7 +16,6 @@ insert into simple_agg values (7, 'a');
 select * from simple_agg format Native;
 "#;
 
-/// `SimpleAggregateFunction(f, T)` is read as a plain `T`.
 #[test]
 fn simple_aggregate_function_is_its_storage_type() -> TestResult {
     let data = std::fs::read(crate::common::fixture("simple_aggregate.native"))?;

@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 pub enum Mark<'a> {
     Empty,
-    // It's enough to know the row count only
+    /// A `Nothing` column. The payload is its row count.
     Nothing(usize),
     Bool(BoolView<'a>),
     Int8(ByteView<'a, i8>),
@@ -199,6 +199,8 @@ impl<'a> Mark<'a> {
         self.len() == 0
     }
 
+    /// Reads the value at `index`. A NULL row yields `Some(Value::Empty)`;
+    /// an out-of-range index yields `None`.
     pub fn get(&'a self, index: usize) -> crate::Result<Option<Value<'a>>> {
         match self {
             Mark::Empty => Ok(None),
@@ -399,7 +401,8 @@ impl<'a> Mark<'a> {
         }
     }
 
-    /// Outer `None`: index out of range. Inner `None`: NULL.
+    /// Reads a nullable or non-nullable string. The outer `None` means the row is
+    /// out of range; `Some(None)` means the row contains NULL.
     #[inline(always)]
     pub fn get_opt_str(&self, index: usize) -> crate::Result<Option<Option<&'a BStr>>> {
         let nullable = match self {
@@ -623,7 +626,7 @@ impl<'a> Mark<'a> {
         (Ipv6, Ipv6Data),
     );
 
-    // It borrows the Mark's vec, so can't be done the same way as get_arr_*_slice
+    /// The slice borrows the mark's table of references; each string borrows the input block.
     pub fn get_arr_string_slice(&self, index: usize) -> crate::Result<Option<&[&'a BStr]>> {
         let Some((values, range)) = self.array_elements(index)? else {
             return Ok(None);
@@ -696,7 +699,6 @@ pub struct Variant<'a> {
 }
 
 impl Variant<'_> {
-    /// Discriminator byte marking a NULL row.
     pub(crate) const NULL_DISCRIMINATOR: u8 = 255;
 
     /// `Ok(None)` is out of range, `Ok(Some(Value::Empty))` is a NULL row
@@ -1033,7 +1035,7 @@ mod tests {
             Some(Err(Error::IndexOutOfBounds(0, "LowCardinality dictionary")))
         ));
 
-        // Composite marks bound-check the row range before handing it to a slice iterator.
+        // Reject invalid ranges immediately, even when the caller never consumes the slice.
         let offsets = 1_u64.to_le_bytes();
         let array = Mark::Array(Array {
             offsets: ByteView::try_from(offsets.as_slice())?,

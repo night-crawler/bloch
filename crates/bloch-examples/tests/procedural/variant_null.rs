@@ -41,13 +41,6 @@ fn render_variant_value(value: Value<'_>) -> TestResult<String> {
 fn variant_null() -> TestResult {
     let buf = std::fs::read(crate::common::fixture("variant_null.native"))?;
     let (_, block) = parse_single(&buf)?;
-    // ┌─id─┬─var─────┬─arr──────────┐
-    // │  0 │ 1       │ [1,NULL,'a'] │
-    // │  1 │ ᴺᵁᴸᴸ    │ []           │
-    // │  2 │ a       │ [NULL]       │
-    // │  3 │ [1,2,3] │ ['b']        │
-    // │  4 │ ᴺᵁᴸᴸ    │ [NULL,NULL]  │
-    // └────┴─────────┴──────────────┘
     assert_eq!(block.num_rows, 5);
     let var = &block.markers[1];
     let arr = &block.markers[2];
@@ -74,7 +67,7 @@ fn variant_null() -> TestResult {
         ]
     );
 
-    // NULL is distinguishable from an out-of-range index
+    // An in-range NULL still has a row.
     assert!(var.get(block.num_rows)?.is_none());
     let null: Option<i64> = var.get(1)?.expect("in range").try_into()?;
     assert_eq!(null, None);

@@ -3,6 +3,7 @@ use crate::error::Error;
 use crate::mark;
 use crate::mark::{Mark, Variant as VariantMark};
 use crate::types::OffsetIndexPair as _;
+use std::alloc::{Allocator, Global};
 use std::hint::cold_path;
 use std::ops::Range;
 
@@ -49,7 +50,7 @@ impl<'a, Inner: TryRead<'a> + 'a> TryRead<'a> for Nullable<'a, Inner> {
 
     #[inline(always)]
     unsafe fn try_read_unchecked(&self, idx: usize) -> crate::Result<Self::Item> {
-        // SAFETY: caller guarantees `idx < mark.len()`; construction checked `<= inner.len()`.
+        // SAFETY: the caller guarantees `idx < mark.len()`; `try_from` checks `mark.len() <= inner.len()`.
         unsafe {
             if self.mark.is_null_unchecked(idx) {
                 return Ok(None);
@@ -108,13 +109,12 @@ impl<'a, Inner: TryRead<'a> + 'a> TryRead<'a> for Lc<'a, Inner> {
 }
 
 impl<'a, Inner: TryRead<'a> + 'a> Lc<'a, Inner> {
-    /// Dictionary entry `value_index`; `IndexOutOfBounds` past the dictionary.
     #[inline(always)]
     fn dict_read(&self, value_index: usize) -> crate::Result<Inner::Item> {
         // SAFETY: construction guarantees that a missing dictionary has no readable index, so
         // reaching this point proves that the dictionary exists.
         let dict = unsafe { self.dict.as_ref().unwrap_unchecked() };
-        // `value_index` is wire data, not an index the constructor bounded: keep the check.
+        // An in-bounds row can still contain an out-of-bounds dictionary index.
         dict.try_read(value_index)
     }
 }
@@ -174,8 +174,6 @@ impl<'a, Inner: TryRead<'a> + 'a> TryRead<'a> for LcNullable<'a, Inner> {
 }
 
 impl<'a, Inner: TryRead<'a> + 'a> LcNullable<'a, Inner> {
-    /// Dictionary entry `value_index`; `None` for the NULL slot, `IndexOutOfBounds` past the
-    /// dictionary.
     #[inline(always)]
     fn dict_read(&self, value_index: usize) -> crate::Result<Option<Inner::Item>> {
         if value_index == 0 {
@@ -183,7 +181,7 @@ impl<'a, Inner: TryRead<'a> + 'a> LcNullable<'a, Inner> {
         }
         // SAFETY: construction guarantees that a missing dictionary has only null indices.
         let dict = unsafe { self.dict.as_ref().unwrap_unchecked() };
-        // `value_index` is wire data, not an index the constructor bounded: keep the check.
+        // An in-bounds row can still contain an out-of-bounds dictionary index.
         Ok(Some(dict.try_read(value_index)?))
     }
 }
@@ -246,7 +244,6 @@ impl<'a, Inner: TryRead<'a> + 'a> TryRead<'a> for Array<'a, Inner> {
 }
 
 impl<'a, Inner: TryRead<'a> + 'a> Array<'a, Inner> {
-    /// Elements `range` of the values; `CorruptedData` when it runs past them.
     #[inline(always)]
     fn iter_range(&self, range: Range<usize>) -> crate::Result<ArrayIter<'a, Inner>> {
         // One check per row here lets `ArrayIter` read every element unchecked.
@@ -277,9 +274,17 @@ pub struct ArrayIter<'a, Inner: TryRead<'a>> {
 }
 
 impl<'a, Inner: TryRead<'a>> ArrayIter<'a, Inner> {
+    /// Collects the remaining elements with the global allocator.
     #[inline(always)]
     pub fn try_collect_vec(self) -> crate::Result<Vec<Inner::Item>> {
-        let mut out = Vec::with_capacity(self.range.len());
+        self.try_collect_vec_in(Global)
+    }
+
+    /// Collects the remaining elements using `alloc` for the vector's storage.
+    /// Borrowed elements still refer to the input block. Returns the first element error.
+    #[inline(always)]
+    pub fn try_collect_vec_in<A: Allocator>(self, alloc: A) -> crate::Result<Vec<Inner::Item, A>> {
+        let mut out = Vec::with_capacity_in(self.range.len(), alloc);
         for item in self {
             out.push(item?);
         }
@@ -313,7 +318,7 @@ where
 }
 
 impl<'a, Inner: ReadSlice<'a>> ArrayIter<'a, Inner> {
-    /// The contiguous backing slice for this array cell.
+    /// Borrows the remaining elements of this array cell as a contiguous slice.
     #[inline]
     pub fn try_as_slice(&self) -> crate::Result<&'a [Inner::Elem]> {
         self.inner.try_read_slice(self.range.clone())
@@ -325,7 +330,6 @@ pub struct Map<'a, K: TryRead<'a>, V: TryRead<'a>> {
     pub(crate) offsets: &'a [crate::zc::U64],
     pub(crate) keys: K,
     pub(crate) values: V,
-    // `min(keys.len(), values.len())`; every row's range is checked against it once.
     entries_len: usize,
 }
 
@@ -375,7 +379,6 @@ impl<'a, K: TryRead<'a> + 'a, V: TryRead<'a> + 'a> TryRead<'a> for Map<'a, K, V>
 }
 
 impl<'a, K: TryRead<'a> + 'a, V: TryRead<'a> + 'a> Map<'a, K, V> {
-    /// Entries `range` of the keys and values; `CorruptedData` when it runs past them.
     #[inline(always)]
     fn iter_range(&self, range: Range<usize>) -> crate::Result<MapIter<'a, K, V>> {
         // One check per row here lets `MapIter` read every entry unchecked.
@@ -434,10 +437,10 @@ where
     type Reader = Map<'a, K, V>;
 }
 
-/// Reads a `Variant(...)` column into a `T` enum implementing [`FromVariant`].
-/// Normally, it should be derived via `#[derive(FromVariant)]`.
+/// Reads a `Variant(...)` column as a Rust enum. Use `#[derive(FromVariant)]`
+/// on the enum or implement [`FromVariant`] directly.
 ///
-/// This will error on NULLs, use [`VariantNullable`] for nullable columns.
+/// Reading a NULL row returns an error. Use [`VariantNullable`] to read it as `None`.
 pub struct Variant<'a, T: FromVariant<'a>> {
     mark: &'a VariantMark<'a>,
     pub(crate) readers: T::Readers,
@@ -505,7 +508,7 @@ impl<'a, T: FromVariant<'a> + 'a> Variant<'a, T> {
     }
 }
 
-/// Same as [`Variant`] that yields `None` for NULL rows.
+/// Reads the same column as [`Variant`], yielding `None` for NULL rows.
 pub struct VariantNullable<'a, T: FromVariant<'a>> {
     pub(crate) inner: Variant<'a, T>,
 }
@@ -598,8 +601,6 @@ macro_rules! impl_col_tuple {
 
             #[inline(always)]
             fn len(&self) -> usize {
-                // The shortest element column: `try_read_unchecked(idx)` is sound for every
-                // element only when `idx` is below all of their lengths.
                 let len = crate::parse::consts::MAX_NUM_ROWS;
                 $( let len = len.min(self.0.$idx.len()); )+
                 len
@@ -607,7 +608,7 @@ macro_rules! impl_col_tuple {
 
             #[inline(always)]
             unsafe fn try_read_unchecked(&self, idx: usize) -> crate::Result<Self::Item> {
-                // SAFETY: `idx < len()`, and `len()` is the minimum over the elements.
+                // SAFETY: `idx < len()`, and no element column is shorter than `len()`.
                 unsafe { Ok(($(self.0.$idx.try_read_unchecked(idx)?,)+)) }
             }
         }

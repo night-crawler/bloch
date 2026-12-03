@@ -25,12 +25,6 @@ select * from plain_strings order by id format Native;
 #[test]
 fn plain_strings() -> TestResult {
     let buf = std::fs::read(crate::common::fixture("plain_strings.native"))?;
-    // 0,hello
-    // 1,world
-    // 2,clickhouse
-    // 3,test
-    // 4,example
-    // 5,data
 
     let (_, block) = parse_single(&buf)?;
 

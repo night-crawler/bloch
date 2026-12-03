@@ -24,7 +24,7 @@ fn uuid_bytes(value: uuid::Uuid) -> [u8; 16] {
 
 macro_rules! scalars {
     ($($name:ident: $item:ty => $type_name:literal, $width:literal, |$v:ident| $bytes:expr;)+) => {$(
-        #[doc = concat!("The `", $type_name, "` type.")]
+        #[doc = concat!("Encodes `", stringify!($item), "` as ClickHouse `", $type_name, "`.")]
         #[derive(Default, Clone, Copy)]
         pub struct $name;
 
@@ -127,7 +127,7 @@ impl FromReader<'_, reader::Nothing> for FixedWidthColumn<Nothing> {
 
 #[derive(Clone, Copy)]
 pub struct Usize {
-    // TODO: smaller size?
+    /// ClickHouse unsigned integer width in bytes: 1, 2, 4, or 8.
     pub width: usize,
 }
 
@@ -185,7 +185,7 @@ impl<'a> FromReader<'a, reader::Usize<'a>> for FixedWidthColumn<Usize> {
 
 macro_rules! enums {
     ($($name:ident: $int:ty => $type_name:literal;)+) => {$(
-        #[doc = concat!("The `", $type_name, "(...)` type with its declared variants.")]
+        #[doc = concat!("Encodes a variant name as its declared `", $type_name, "` integer value.")]
         pub struct $name {
             variants: Vec<(Arc<str>, $int)>,
             ids: HashMap<Arc<str>, $int, FxBuildHasher>,
@@ -459,7 +459,7 @@ impl<'a> FromReader<'a, reader::Interval<'a>> for FixedWidthColumn<Interval> {
 
 macro_rules! decimals {
     ($($name:ident: $int:ty => $precision:literal;)+) => {$(
-        #[doc = concat!("The `Decimal(", $precision, ", scale)` type.")]
+        #[doc = concat!("Rescales a `Decimal` to encode `Decimal(", $precision, ", scale)`.")]
         #[derive(Default, Clone, Copy)]
         pub struct $name {
             pub scale: u8,

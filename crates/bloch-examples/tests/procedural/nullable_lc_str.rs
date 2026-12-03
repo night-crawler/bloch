@@ -28,15 +28,6 @@ fn nullable_lc_str() -> TestResult {
     let data = std::fs::read(crate::common::fixture("nullable_lc_str.native"))?;
     let (_, block) = parse_single(&data)?;
 
-    //    ┌─id─┬─nlc_str─┐
-    // 1. │  0 │ apple   │
-    // 2. │  1 │ ᴺᵁᴸᴸ    │
-    // 3. │  2 │ banana  │
-    // 4. │  3 │ cherry  │
-    // 5. │  4 │ ᴺᵁᴸᴸ    │
-    // 6. │  5 │ date    │
-    //    └────┴─────────┘
-
     let expected = [
         Some("apple"),
         None,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Where the cycles go: `perf record` the rows driver, attribute samples to source lines.
+"""Attribute CPU cycle samples from the row benchmark to source lines.
 
     scripts/perf_profile.py                  # top source lines
     scripts/perf_profile.py --symbols        # also per-function breakdown
@@ -28,7 +28,6 @@ def perf_report(data: Path, sort: str, limit: float) -> list[tuple[float, str]]:
         match = re.match(r"\s*([0-9.]+)%\s+(?:\[\.\]\s+)?(.*)", line)
         if match:
             where = rowsdrv.strip_paths(match[2].strip())
-            # `file:0` is code with no line info (compiler-generated glue, drop, moves)
             rows.append((float(match[1]), where.replace(":0", "  (no line info)") if where.endswith(":0") else where))
     return rows
 

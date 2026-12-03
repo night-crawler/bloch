@@ -11,8 +11,6 @@ select
 format Native;
 "#;
 
-/// `f` may carry parameters (`groupArrayArray(3)`), and `T` may be `LowCardinality(..)` or
-/// `Map(..)`.
 #[test]
 fn simple_aggregate_function_with_parameters_and_composite_storage() -> TestResult {
     let data = std::fs::read(crate::common::fixture("simple_aggregate_parametric.native"))?;

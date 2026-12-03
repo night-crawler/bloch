@@ -79,7 +79,7 @@ pub fn days32(date: NaiveDate) -> crate::Result<i32> {
     }
 }
 
-/// Whole ticks of `10^-precision` seconds in `total_nanos`, floored like ClickHouse stores them.
+// ClickHouse rounds down: at millisecond precision, −1 ns belongs to tick −1.
 pub fn ticks(total_nanos: i128, precision: u8, what: &'static str) -> crate::Result<i64> {
     let Some(exp) = MAX_PRECISION.checked_sub(precision) else {
         return Err(precision_out_of_range(precision));
@@ -104,8 +104,7 @@ pub fn total_nanos(delta: TimeDelta) -> i128 {
 
 #[inline(always)]
 pub fn datetime32(secs: u32) -> DateTime<Utc> {
-    // SAFETY: every u32 timestamp is within chrono's DateTime range, and
-    // zero nanoseconds is valid.
+    // SAFETY: chrono accepts every u32 timestamp with zero nanoseconds.
     unsafe { DateTime::<Utc>::from_timestamp(i64::from(secs), 0).unwrap_unchecked() }
 }
 
@@ -123,10 +122,9 @@ pub fn datetime32_resolved(secs: u32, tz: Tz, utc_offset: Option<TzOffset>) -> D
     }
 }
 
-/// Finest tick both `DateTime64` and `Time64` accept (`TIME64_MAX_SCALE`, `DataTypeDateTime64`).
+// DateTime64 and Time64 both stop at nanosecond precision.
 const MAX_PRECISION: u8 = 9;
 
-/// `None` when `precision > MAX_PRECISION`.
 #[inline]
 fn split_ticks(ticks: i64, precision: u8) -> Option<(i64, u32)> {
     const POW10: [i64; MAX_PRECISION as usize + 1] = [
@@ -176,7 +174,6 @@ pub fn datetime64(timestamp: i64, precision: u8) -> crate::Result<DateTime<Utc>>
     }
 }
 
-/// `Err` when `precision > 9` or when the result does not fit a [`TimeDelta`].
 pub fn time64(ticks: i64, precision: u8) -> crate::Result<TimeDelta> {
     let Some((secs, nsec)) = split_ticks(ticks, precision) else {
         return Err(precision_out_of_range(precision));
@@ -292,13 +289,12 @@ mod tests {
             dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             "1969-12-31T23:59:58.500Z"
         );
-        // Whole == 0 case from ClickHouse writeDateTimeText: -0.877 -> 23:59:59.123.
+        // Even a fraction of a second before the epoch falls on the previous day.
         let dt = datetime64(-877, 3).unwrap();
         assert_eq!(
             dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             "1969-12-31T23:59:59.123Z"
         );
-        // Exact negative second has no fraction.
         let dt = datetime64(-1_000_000, 6).unwrap();
         assert_eq!(
             dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),

@@ -84,13 +84,15 @@ impl<'a> TryRead<'a> for Str<'a> {
 
     #[inline(always)]
     unsafe fn try_read_unchecked(&self, idx: usize) -> crate::Result<Self::Item> {
-        // SAFETY: construction validated every value in the column.
+        // SAFETY: the caller bounds `idx`, and `try_from` checked every row for valid UTF-8.
         Ok(unsafe { std::str::from_utf8_unchecked(self.0.get_unchecked(idx)) })
     }
 }
 
-/// Reads ClickHouse `String` values as `&str` without any UTF-8 validation.
-/// You are responsible for your own UB.
+/// Reads a ClickHouse `String` as `&str` without validating the column.
+///
+/// Every value you read must contain valid UTF-8. Reading invalid UTF-8 can
+/// cause undefined behavior. Use [`Str`] to validate text or [`Bytes`] for arbitrary bytes.
 #[derive(Clone, Copy)]
 pub struct TrustedStr<'a>(&'a [&'a BStr]);
 
@@ -126,7 +128,7 @@ impl<'a> TrustedStr<'a> {
             std::str::from_utf8(value).is_ok(),
             "TrustedStr read invalid UTF-8"
         );
-        // SAFETY: choosing this reader asserts the column is valid UTF-8.
+        // SAFETY: the caller guarantees valid UTF-8 for each string this reader accesses.
         unsafe { std::str::from_utf8_unchecked(value) }
     }
 }
@@ -199,8 +201,11 @@ impl<'a> TryRead<'a> for FixedStr<'a> {
     }
 }
 
-/// Reads ClickHouse `FixedString` values as `&str` with trailing zero padding
-/// trimmed, without any UTF-8 validation.
+/// Reads a ClickHouse `FixedString` as `&str` after trimming trailing zero bytes,
+/// without validating the column.
+///
+/// Every trimmed value you read must contain valid UTF-8. Reading invalid UTF-8 can
+/// cause undefined behavior. Use [`FixedStr`] to validate text or [`FixedBytes`] for raw bytes.
 #[derive(Clone, Copy)]
 pub struct TrustedFixedStr<'a>(pub(crate) &'a FixedStringMark<'a>);
 
@@ -234,7 +239,7 @@ impl<'a> TrustedFixedStr<'a> {
             std::str::from_utf8(value).is_ok(),
             "TrustedFixedStr read invalid UTF-8"
         );
-        // SAFETY: choosing this reader asserts the column is valid UTF-8.
+        // SAFETY: the caller guarantees valid UTF-8 for each string this reader accesses.
         unsafe { std::str::from_utf8_unchecked(value) }
     }
 }

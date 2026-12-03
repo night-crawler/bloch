@@ -3,6 +3,7 @@ name = "bloch-derive"
 description = "Derive macros for `bloch`, a ClickHouse Native format parser"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
@@ -16,8 +17,7 @@ quote = { workspace = true }
 syn = { workspace = true }
 
 [dev-dependencies]
-# Renamed on purpose: the tests cover the `proc-macro-crate` lookup that resolves
-# `bloch` under a caller-chosen name.
+# We rename bloch to catch derives that hard-code its crate name.
 renamed_bloch = { package = "bloch", path = "../bloch" }
 chrono.workspace = true
 

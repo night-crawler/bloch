@@ -28,12 +28,6 @@ fn nullable_string() -> TestResult {
     let buf = std::fs::read(crate::common::fixture("nullable_string.native"))?;
     let (_, block) = parse_single(&buf)?;
 
-    // 0,hello
-    // 1,
-    // 2,world
-    // 3,clickhouse
-    // 4,
-    // 5,test
     let expected_col = [
         Some("hello"),
         None,
@@ -59,7 +53,6 @@ fn nullable_string() -> TestResult {
     // Out of range is the outer None; NULL (index 1) is the inner None.
     assert_eq!(strings_marker.get_opt_str(expected_col.len())?, None);
     assert_eq!(strings_marker.get_opt_str(1)?, Some(None));
-    // Same contract for non-nullable columns via the convenience path.
     assert_eq!(block.markers[0].get_opt_i64(block.num_rows)?, None);
     assert_eq!(block.markers[0].get_opt_i64(0)?, Some(Some(0)));
 

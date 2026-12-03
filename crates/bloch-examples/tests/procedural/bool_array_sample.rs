@@ -28,13 +28,6 @@ fn bool_array_sample() -> TestResult {
     let buf = std::fs::read(crate::common::fixture("bool_array_sample.native"))?;
     let (_, block) = parse_single(&buf)?;
 
-    // 0,"[true, false, true]"
-    // 1,"[false, false, true]"
-    // 2,"[true, true, false]"
-    // 3,"[false, true, false]"
-    // 4,[]
-    // 5,[true]
-
     let expected = [
         vec![true, false, true],
         vec![false, false, true],

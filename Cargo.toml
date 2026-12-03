@@ -5,6 +5,7 @@ resolver = "3"
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.100"
 license = "MIT"
 repository = "https://github.com/night-crawler/bloch"
 
@@ -31,9 +32,9 @@ thiserror = "2"
 uuid = "1.16"
 zerocopy = { version = "0.8", features = ["std", "derive"] }
 
-# clickhouse-rs does not expose deserialize row interface, so to make a benchmark, I had
-# to fork and expose it
+# We use this fork to benchmark RowBinary decoding without a client or network connection.
 clickhouse = { git = "https://github.com/night-crawler/clickhouse-rs", branch = "main", features = ["chrono", "uuid"] }
+bumpalo = "3"
 criterion = "0.8"
 env_logger = "0.11"
 flate2 = "1"

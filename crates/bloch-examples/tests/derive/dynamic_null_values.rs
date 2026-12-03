@@ -43,8 +43,6 @@ fn render(value: Value<'_>) -> String {
     }
 }
 
-/// `Value` is the only reader for Dynamic; NULL rows must come through as `Value::Empty`
-/// instead of failing the whole row.
 #[test]
 fn reads_null_dynamic_rows() -> Result<(), Box<dyn std::error::Error>> {
     let data = std::fs::read(crate::common::fixture("dynamic_null.native"))?;

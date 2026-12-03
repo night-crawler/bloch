@@ -5,11 +5,11 @@ use crate::error::Error;
 use crate::mark::Mark;
 use crate::{FromVariant, IntoVariant};
 
-/// Geo types are stored as tuples and arrays; the newtype keeps the declared type name so a
-/// writer can emit it again.
+// Ring and LineString both wrap an array of points. We keep distinct types
+// so the writer can emit the declared ClickHouse name.
 macro_rules! geo {
     ($($name:ident($inner:ty) => $type_name:literal;)+) => {$(
-        #[doc = concat!("Reads a `", $type_name, "` column, stored as `", stringify!($inner), "`.")]
+        #[doc = concat!("Reads a `", $type_name, "` column through `", stringify!($inner), "`.")]
         #[derive(Clone, Copy)]
         pub struct $name<'a>(pub $inner);
 
@@ -55,11 +55,8 @@ geo! {
     MultiPoint(Array<'a, Point<'a>>) => "MultiPoint";
 }
 
-/// One row of a `Geometry` column, read through [`Variant`](super::Variant) or
-/// [`VariantNullable`](super::VariantNullable).
-///
-/// ClickHouse fixes the discriminator order of `Geometry` (it is not the alphabetical order of a
-/// user-declared `Variant(...)`), so this enum is provided instead of being derived per project.
+/// One row of a `Geometry` column. Use this enum with [`Variant`](super::Variant)
+/// or [`VariantNullable`](super::VariantNullable) to read ClickHouse's fixed geometry tags.
 #[expect(
     clippy::large_enum_variant,
     reason = "readers are borrowed views; boxing would allocate per row"

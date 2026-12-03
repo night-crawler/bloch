@@ -5,8 +5,7 @@ use testresult::TestResult;
 
 use crate::common::BenchmarkCols;
 
-// Kept out of line so the row loop is one inspectable symbol (`scripts/asm_summary.py`,
-// `scripts/perf_profile.py --annotate`); criterion already called it out of line.
+// We keep the row loop in one symbol so perf and objdump can isolate it from the harness.
 #[inline(never)]
 pub fn consume_blocks(blocks: &[bloch::ParsedBlock<'_>]) -> TestResult<()> {
     for row in BenchmarkCols::iter_blocks(blocks) {

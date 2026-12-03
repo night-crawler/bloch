@@ -1,4 +1,3 @@
-//! `bloch` is renamed for testing purposes
 use renamed_bloch::reader::{Array, ArrayIter, I64, LcStr, Str, TryRead as _, U8, VariantNullable};
 use renamed_bloch::{BlocksIterator, FromBlock as _, FromVariant, ParsedBlock};
 
@@ -16,7 +15,7 @@ struct GenericRow<'a, T: FromVariant<'a>> {
     var: VariantNullable<'a, T>,
 }
 
-// T is a produced value, not a reader: neither Copy nor Clone is required.
+// We implement Copy manually so the reader can return a payload that isn't Copy.
 impl<'a, T: FromVariant<'a>> Copy for GenericRow<'a, T> {}
 impl<'a, T: FromVariant<'a>> Clone for GenericRow<'a, T> {
     fn clone(&self) -> Self {
@@ -89,8 +88,7 @@ fn variant_writer_outlives_payloads_and_source_reader() -> renamed_bloch::Result
             .collect::<renamed_bloch::Result<Vec<_>>>()?;
         assert_eq!(values, expected);
 
-        // The next iteration uses reader-derived configuration after its source block
-        // and bytes have gone out of scope, and still borrows only each fresh payload.
+        // The next iteration must still be able to write after this block goes out of scope.
         writer = renamed_bloch::BlockWriter::from_reader(&VariantWriteRow::from_block(&block)?);
     }
     Ok(())
@@ -197,8 +195,6 @@ struct FixedWriteRow<'a> {
 
 #[test]
 fn runtime_typed_columns_come_from_explicit_writers_or_the_reader() -> renamed_bloch::Result<()> {
-    // `FixedWriteRowWriter` is not `Default`: the length is a runtime parameter only a
-    // reader or the caller knows.
     let mut writer =
         renamed_bloch::BlockWriter::<FixedWriteRowWriter>::with_writer(FixedWriteRowWriter {
             code: renamed_bloch::writer::FixedStr { size: 3 }.into(),
@@ -241,7 +237,7 @@ struct HasherRow<'a> {
 
 #[test]
 fn column_writer_can_be_chosen_per_field() -> Result<(), Box<dyn std::error::Error>> {
-    // The default writer parameters are lifetime-free, even with a custom hasher.
+    // The producer thread needs a 'static writer even though each row borrows a local string.
     let writer: std::sync::Arc<std::sync::Mutex<renamed_bloch::BlockWriter<HasherRowWriter>>> =
         std::sync::Arc::new(std::sync::Mutex::new(
             renamed_bloch::BlockWriter::with_capacity(3),

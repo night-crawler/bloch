@@ -12,7 +12,7 @@ select
 from numbers(3) format Native;
 "#;
 
-/// `Nothing` is the element type of `[]` and the inner type of `NULL`.
+// ClickHouse infers Array(Nothing) for [] and Nullable(Nothing) for NULL.
 #[derive(FromBlock, Copy, Clone)]
 struct Row<'a> {
     id: U64<'a>,

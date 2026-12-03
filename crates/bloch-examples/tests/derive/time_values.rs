@@ -4,8 +4,8 @@ use bloch::reader::{Array, Nullable, Time, Time64};
 use chrono::TimeDelta;
 
 const _SQL: &str = r#"
--- Time / Time64 are not available in ClickHouse 25.3 (the setting
--- enable_time_time64_type is unknown there); reproduced on ClickHouse 26.8.2.7.
+-- We reproduced this fixture with ClickHouse 26.8.2.7.
+-- ClickHouse 25.3 does not recognize enable_time_time64_type.
 
 set enable_time_time64_type = 1;
 

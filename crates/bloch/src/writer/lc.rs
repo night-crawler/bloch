@@ -19,15 +19,19 @@ use crate::{
     reader,
 };
 
+/// Supplies a lookup key and an owned key for the same dictionary value.
+/// Both must compare and hash alike; floating-point values use their bit patterns.
 pub trait LcKey: Copy {
     type Owned: Hash + Eq + Clone + Borrow<Self::Borrowed>;
     type Borrowed: Hash + Eq + ?Sized;
-    /// Key of ClickHouse's default for the type: slot zero of a non-nullable dictionary.
+    /// Returns the key for ClickHouse's default value, which occupies slot zero
+    /// in a non-nullable dictionary.
     fn default_key() -> Self::Owned;
     fn as_borrowed(self) -> impl Borrow<Self::Borrowed>;
     fn into_owned(self) -> Self::Owned;
 }
 
+/// Associates a dictionary's value writer with the keys it uses to recognize repeated values.
 pub trait LcColumn: ValueWriter {
     type Key: Hash + Eq + Clone;
     fn default_key() -> Self::Key;
@@ -163,7 +167,6 @@ impl LcKey for &[u8] {
 
 struct Dictionary<Inner: LcColumn, S> {
     slots: HashMap<Inner::Key, u32, S>,
-    /// Slot zero of a non-nullable dictionary; kept for `clear`.
     default: Inner::Key,
     nullable: bool,
     inner: Inner,
@@ -183,9 +186,10 @@ impl<Inner: LcColumn, S: BuildHasher + Default> Dictionary<Inner, S> {
         this
     }
 
-    /// Slot zero holds the default (or NULL) in every dictionary.
     fn seed(&mut self) {
         self.inner.push_default();
+        // In a nullable dictionary, slot zero means NULL. We leave it out of the
+        // lookup so a non-null default, such as the empty string, gets its own slot.
         if !self.nullable {
             self.slots.insert(self.default.clone(), 0);
         }
@@ -290,7 +294,7 @@ impl<Inner: LcColumn, S: BuildHasher + Default> Dictionary<Inner, S> {
             TUINT16 => 2,
             _ => 4,
         };
-        // flags + dictionary size + keys + index count + indices
+        // The three u64 fields hold the flags, dictionary size, and index count.
         3 * size_of::<u64>() + self.inner.data_len() + self.indices.len() * index_width
     }
 
@@ -310,10 +314,9 @@ impl<Inner: LcColumn, S: BuildHasher + Default> Dictionary<Inner, S> {
     }
 }
 
-/// `Lc` and `LcNullable` differ only in whether slot zero is NULL and in how they spell their
-/// type name; everything else goes through `Dictionary`.
 macro_rules! lc_writer {
     ($name:ident, nullable = $nullable:literal, $open:literal, $close:literal) => {
+        #[doc = concat!("Writes `", $open, "T", $close, "` using `Inner` for dictionary values.")]
         pub struct $name<Inner: LcColumn, S = FxBuildHasher> {
             dict: Dictionary<Inner, S>,
         }
@@ -323,6 +326,7 @@ macro_rules! lc_writer {
                 Self::with_capacity(inner, 0)
             }
 
+            /// Reserves space for `capacity` distinct dictionary keys.
             pub fn with_capacity(inner: Inner, capacity: usize) -> Self {
                 Self {
                     dict: Dictionary::new(inner, $nullable, capacity),
@@ -380,10 +384,13 @@ lc_writer!(
     "))"
 );
 
+/// Identifies a value in one [`Lc`] dictionary. Use a slot only with the writer
+/// that returned it and only until that writer clears its rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LcSlot(u32);
 
 impl<Inner: LcColumn, S: BuildHasher + Default> Lc<Inner, S> {
+    /// Finds or inserts a dictionary value without appending a row.
     pub fn slot<'a>(&mut self, value: Inner::Value<'a>) -> Result<LcSlot>
     where
         Inner::Value<'a>: LcKey<Owned = Inner::Key>,
@@ -392,6 +399,7 @@ impl<Inner: LcColumn, S: BuildHasher + Default> Lc<Inner, S> {
         self.dict.slot(value, Inner::write).map(LcSlot)
     }
 
+    /// Appends a row for a previously obtained [`LcSlot`] without looking up the value again.
     pub fn push_slot(&mut self, slot: LcSlot) {
         debug_assert!(
             (slot.0 as usize) < self.dict.dictionary_size(),

@@ -3,9 +3,8 @@ use bloch::parse::block::parse_single;
 use bloch::reader::{Array, ArrayIter, Geometry, I64, Point, Ring, TryRead, VariantNullable};
 
 const _SQL: &str = r#"
--- Geometry / MultiPoint: MultiPoint is unknown to ClickHouse 26.3 and older
--- (including 25.3), so both the server and the client must be 26.8+;
--- reproduced on ClickHouse 26.8.2.7.
+-- Use ClickHouse 26.8+ for both client and server: 26.3 and older lack MultiPoint.
+-- We reproduced this fixture with 26.8.2.7.
 
 drop table if exists geometry_sample;
 
@@ -35,7 +34,7 @@ select id, geo, mp, arr from geometry_sample order by id format Native;
 #[derive(FromBlock, Copy, Clone)]
 struct Row<'a> {
     id: I64<'a>,
-    // Variant is implicitly nullable, and so is Geometry.
+    // Geometry can hold NULL without a Nullable wrapper in the SQL type.
     geo: VariantNullable<'a, Geometry<'a>>,
     mp: Ring<'a>,
     arr: Array<'a, VariantNullable<'a, Geometry<'a>>>,
@@ -45,7 +44,7 @@ fn ring<'a>(points: ArrayIter<'a, Point<'a>>) -> bloch::Result<Vec<(f64, f64)>> 
     points.try_collect_vec()
 }
 
-/// Rings of a `Polygon` or lines of a `MultiLineString`: both are arrays of point arrays.
+// Polygon rings and MultiLineString lines share the same array-of-points representation.
 fn polygon<'a, Line>(rings: ArrayIter<'a, Line>) -> bloch::Result<Vec<Vec<(f64, f64)>>>
 where
     Line: TryRead<'a, Item = ArrayIter<'a, Point<'a>>>,

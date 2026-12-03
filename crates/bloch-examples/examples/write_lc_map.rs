@@ -1,8 +1,11 @@
-//! Rewrite borrowed, derive-generated items into a standalone Native block.
-//! Run with an optional output filename, then read it with ClickHouse:
+//! Rewrite borrowed rows as a standalone Native block. Pass an output path to
+//! save the block and read it with ClickHouse:
+//!
+//! ```sh
 //! cargo run -p bloch-examples --example write_lc_map -- /tmp/lc-map.native
 //! clickhouse-local --input-format Native --file /tmp/lc-map.native \
 //!   --query 'SELECT name, resource_attrs, attrs FROM table FORMAT PrettyCompact'
+//! ```
 
 use bloch::parse::block::parse_single;
 use bloch::reader::{LcStr, Map};
@@ -21,8 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (remaining, block) = parse_single(source)?;
     assert!(remaining.is_empty());
 
-    // WriteBlock implements Row for the generated RowItem. Each write consumes the lazy
-    // maps directly; nothing is collected in between.
+    // WriteBlock lets the writer consume each row's map iterators without collecting them.
     let mut writer = BlockWriter::with_capacity(block.num_rows);
     for item in Row::rows(&block)? {
         let mut item = item?;

@@ -3,6 +3,7 @@ name = "bloch"
 description = "A zero-copy-ish parser for the ClickHouse Native format"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 exclude = ["/benches/testdata/*.native", "/benches/testdata/*.rb"]
@@ -30,6 +31,7 @@ uuid = { workspace = true }
 zerocopy = { workspace = true }
 
 [dev-dependencies]
+bumpalo = { workspace = true }
 clickhouse = { workspace = true }
 criterion = { workspace = true }
 env_logger = { workspace = true }
@@ -51,7 +53,11 @@ harness = false
 name = "write"
 harness = false
 
-# Fixed-work driver for `scripts/perf_rows.py`; not a criterion bench.
+[[bench]]
+name = "write_batch"
+harness = false
+
+# The perf scripts need a fixed row count to report hardware counters per row.
 [[bench]]
 name = "rows"
 harness = false

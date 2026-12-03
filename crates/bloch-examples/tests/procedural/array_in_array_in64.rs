@@ -29,13 +29,6 @@ fn array_in_array_in64() -> TestResult {
     let buf = std::fs::read(crate::common::fixture("array_in_array_in64.native"))?;
     let (_, block) = parse_single(&buf)?;
 
-    // 0,"[[11, 22, 22, 77, 123], [333, 41]]"
-    // 1,"[[11, 22], [7, 844, 12, 12, 0], [5, 5, 5]]"
-    // 2,"[[9], [10, 11]]"
-    // 3,"[[123, 134], [145]]"
-    // 4,[[156]]
-    // 5,[[]]
-
     let expected_arrays = [
         vec![vec![11, 22, 22, 77, 123], vec![333, 41]],
         vec![vec![11, 22], vec![7, 844, 12, 12, 0], vec![5, 5, 5]],

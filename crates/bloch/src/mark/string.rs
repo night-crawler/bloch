@@ -9,8 +9,7 @@ pub struct FixedString<'a> {
 
 impl std::fmt::Debug for FixedString<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Render the packed records as trimmed `BStr` values: readable text when the
-        // bytes are valid UTF-8, escaped bytes otherwise. Avoids the raw `[12, 22, …]`.
+        // BStr shows text where possible and escapes non-UTF-8 bytes.
         struct Records<'a> {
             data: &'a [u8],
             size: usize,
