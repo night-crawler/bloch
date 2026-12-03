@@ -506,6 +506,9 @@ fn derive_write_block_inner(input: &DeriveInput) -> Result<TokenStream2, syn::Er
     let data_len_fields = specs.iter().map(|ColSpec { ident, .. }| {
         quote! { + #bloch::writer::ColumnWriter::data_len(&self.#ident) }
     });
+    let header_len_fields = specs.iter().map(|ColSpec { ident, name, .. }| {
+        quote! { + #bloch::writer::column_header_len(#name, &self.#ident, rows) }
+    });
     let flush_fields = specs.iter().map(|ColSpec { ident, .. }| {
         quote! { #bloch::writer::ColumnWriter::flush(&mut self.#ident)?; }
     });
@@ -541,6 +544,10 @@ fn derive_write_block_inner(input: &DeriveInput) -> Result<TokenStream2, syn::Er
 
             fn data_len(&self) -> usize {
                 0 #(#data_len_fields)*
+            }
+
+            fn header_len(&self, rows: usize) -> usize {
+                0 #(#header_len_fields)*
             }
 
             fn flush(&mut self) -> #bloch::Result<()> {

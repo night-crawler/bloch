@@ -25,6 +25,10 @@ macro_rules! strings {
                 Ok(())
             }
 
+            fn prefix_len(&self) -> usize {
+                0
+            }
+
             fn write_data(&self, out: &mut dyn Write) -> io::Result<()> {
                 out.write_all(&self.data)
             }

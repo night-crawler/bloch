@@ -4,8 +4,6 @@ use std::{fs, hint::black_box, time::Duration};
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-#[path = "common/arena.rs"]
-mod arena;
 #[path = "common/collect_arrays.rs"]
 mod collect_arrays;
 mod common;

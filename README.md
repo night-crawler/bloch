@@ -3,8 +3,6 @@
 A zero-copy-ish parser for the ClickHouse `Native` format. It does not talk to ClickHouse itself, so you need to get the
 bytes using some existing client, i.e., `clickhouse-client` a dump, whatever.
 
-The workspace requires Rust 1.100 or later.
-
 ## Why this exists
 
 Quite often, perf problems come from strings/interning and all the related topics. When you request a ton of data from

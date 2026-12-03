@@ -37,6 +37,10 @@ impl<Inner: ColumnWriter> ColumnWriter for Nullable<Inner> {
         self.inner.write_prefix(out)
     }
 
+    fn prefix_len(&self) -> usize {
+        self.inner.prefix_len()
+    }
+
     fn write_data(&self, out: &mut dyn Write) -> io::Result<()> {
         out.write_all(&self.nulls)?;
         self.inner.write_data(out)
@@ -163,6 +167,10 @@ impl<Values: ColumnWriter> ColumnWriter for Array<Values> {
         self.values.write_prefix(out)
     }
 
+    fn prefix_len(&self) -> usize {
+        self.values.prefix_len()
+    }
+
     fn write_data(&self, out: &mut dyn Write) -> io::Result<()> {
         write_offsets(&self.offsets, out)?;
         self.values.write_data(out)
@@ -255,6 +263,10 @@ impl<Keys: ColumnWriter, Values: ColumnWriter> ColumnWriter for Map<Keys, Values
     fn write_prefix(&self, out: &mut dyn Write) -> io::Result<()> {
         self.keys.write_prefix(out)?;
         self.values.write_prefix(out)
+    }
+
+    fn prefix_len(&self) -> usize {
+        self.keys.prefix_len() + self.values.prefix_len()
     }
 
     fn write_data(&self, out: &mut dyn Write) -> io::Result<()> {
@@ -353,6 +365,10 @@ macro_rules! tuples {
             fn write_prefix(&self, out: &mut dyn Write) -> io::Result<()> {
                 $(self.$idx.write_prefix(out)?;)+
                 Ok(())
+            }
+
+            fn prefix_len(&self) -> usize {
+                0 $(+ self.$idx.prefix_len())+
             }
 
             fn write_data(&self, out: &mut dyn Write) -> io::Result<()> {
@@ -472,6 +488,10 @@ impl<V: VariantValue> ColumnWriter for Variant<V> {
     fn write_prefix(&self, out: &mut dyn Write) -> io::Result<()> {
         out.write_all(&0u64.to_le_bytes())?;
         self.columns.write_prefix(out)
+    }
+
+    fn prefix_len(&self) -> usize {
+        size_of::<u64>() + self.columns.prefix_len()
     }
 
     fn write_data(&self, out: &mut dyn Write) -> io::Result<()> {

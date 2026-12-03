@@ -246,6 +246,10 @@ impl<Inner: LcColumn, S: BuildHasher + Default> Dictionary<Inner, S> {
         out.write_all(&LOW_CARDINALITY_VERSION.to_le_bytes())
     }
 
+    const fn prefix_len() -> usize {
+        size_of_val(&LOW_CARDINALITY_VERSION)
+    }
+
     const fn index_type(dictionary_size: usize) -> u64 {
         if dictionary_size <= 1 << 8 {
             TUINT8
@@ -347,6 +351,10 @@ macro_rules! lc_writer {
 
             fn write_prefix(&self, out: &mut dyn Write) -> io::Result<()> {
                 self.dict.write_prefix(out)
+            }
+
+            fn prefix_len(&self) -> usize {
+                Dictionary::<Inner, S>::prefix_len()
             }
 
             fn write_data(&self, out: &mut dyn Write) -> io::Result<()> {

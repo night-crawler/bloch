@@ -28,6 +28,8 @@ pub use string::*;
 pub trait ColumnWriter {
     fn type_name(&self) -> Cow<'static, str>;
     fn write_prefix(&self, out: &mut dyn Write) -> io::Result<()>;
+    /// Number of bytes `write_prefix` emits.
+    fn prefix_len(&self) -> usize;
     fn write_data(&self, out: &mut dyn Write) -> io::Result<()>;
     /// Number of bytes `write_data` emits, excluding the prefix.
     fn data_len(&self) -> usize;
@@ -126,6 +128,10 @@ impl<T: FixedWidth> ColumnWriter for FixedWidthColumn<T> {
         Ok(())
     }
 
+    fn prefix_len(&self) -> usize {
+        0
+    }
+
     fn write_data(&self, out: &mut dyn Write) -> io::Result<()> {
         out.write_all(&self.data)
     }
@@ -163,6 +169,8 @@ pub trait RowWriter {
     fn clear(&mut self);
     /// Sum of every column's [`ColumnWriter::data_len`].
     fn data_len(&self) -> usize;
+    /// Sum of every column's [`column_header_len`]. Pass the number of rows buffered in each column.
+    fn header_len(&self, rows: usize) -> usize;
     fn flush(&mut self) -> Result<()>;
     /// Writes each column's name and type, followed by its prefix and data if `rows` is nonzero.
     /// Pass the number of rows buffered in each column.
@@ -197,6 +205,10 @@ impl<A: RowWriter, B: RowWriter> RowWriter for (A, B) {
 
     fn data_len(&self) -> usize {
         self.0.data_len() + self.1.data_len()
+    }
+
+    fn header_len(&self, rows: usize) -> usize {
+        self.0.header_len(rows) + self.1.header_len(rows)
     }
 
     fn flush(&mut self) -> Result<()> {
@@ -266,6 +278,31 @@ pub fn encode_column(
         writer.write_data(out)?;
     }
     Ok(())
+}
+
+/// Number of bytes [`encode_column`] emits besides the column data: the name, the type name
+/// and, if `num_rows` is nonzero, the prefix.
+pub fn column_header_len(name: &str, writer: &dyn ColumnWriter, num_rows: usize) -> usize {
+    let prefix_len = if num_rows == 0 {
+        0
+    } else {
+        writer.prefix_len()
+    };
+    string_len(name.len()) + string_len(writer.type_name().len()) + prefix_len
+}
+
+pub(crate) const fn varuint_len(value: u64) -> usize {
+    // A varuint carries 7 bits per byte and encodes zero as one byte.
+    let bits = u64::BITS - value.leading_zeros();
+    if bits == 0 {
+        1
+    } else {
+        bits.div_ceil(7) as usize
+    }
+}
+
+const fn string_len(len: usize) -> usize {
+    varuint_len(len as u64) + len
 }
 
 pub(crate) fn write_varuint(mut value: u64, out: &mut Vec<u8>) {

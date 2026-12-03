@@ -3,7 +3,6 @@ use crate::error::Error;
 use crate::mark;
 use crate::mark::{Mark, Variant as VariantMark};
 use crate::types::OffsetIndexPair as _;
-use std::alloc::{Allocator, Global};
 use std::hint::cold_path;
 use std::ops::Range;
 
@@ -274,17 +273,9 @@ pub struct ArrayIter<'a, Inner: TryRead<'a>> {
 }
 
 impl<'a, Inner: TryRead<'a>> ArrayIter<'a, Inner> {
-    /// Collects the remaining elements with the global allocator.
     #[inline(always)]
     pub fn try_collect_vec(self) -> crate::Result<Vec<Inner::Item>> {
-        self.try_collect_vec_in(Global)
-    }
-
-    /// Collects the remaining elements using `alloc` for the vector's storage.
-    /// Borrowed elements still refer to the input block. Returns the first element error.
-    #[inline(always)]
-    pub fn try_collect_vec_in<A: Allocator>(self, alloc: A) -> crate::Result<Vec<Inner::Item, A>> {
-        let mut out = Vec::with_capacity_in(self.range.len(), alloc);
+        let mut out = Vec::with_capacity(self.range.len());
         for item in self {
             out.push(item?);
         }

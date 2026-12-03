@@ -385,6 +385,19 @@ impl<W: writer::RowWriter> BlockWriter<W> {
         self.writer.data_len()
     }
 
+    /// Returns the number of bytes [`Self::encode`] writes besides the column data: the block
+    /// header, column names, type names, and serialization prefixes.
+    pub fn header_len(&self) -> usize {
+        writer::varuint_len(W::NUM_COLUMNS as u64)
+            + writer::varuint_len(self.rows as u64)
+            + self.writer.header_len(self.rows)
+    }
+
+    /// Returns the size of the block that [`Self::encode`] writes for the buffered rows.
+    pub fn total_len(&self) -> usize {
+        self.header_len() + self.data_len()
+    }
+
     /// Writes the block directly to `out` and empties the writer, even on error.
     /// An I/O error can leave a partial block in `out`.
     pub fn encode(&mut self, out: &mut impl io::Write) -> Result<()> {

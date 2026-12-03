@@ -20,6 +20,10 @@ macro_rules! geo {
                 ColumnWriter::write_prefix(&self.0, out)
             }
 
+            fn prefix_len(&self) -> usize {
+                ColumnWriter::prefix_len(&self.0)
+            }
+
             fn write_data(&self, out: &mut dyn Write) -> io::Result<()> {
                 ColumnWriter::write_data(&self.0, out)
             }

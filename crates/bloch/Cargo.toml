@@ -3,7 +3,6 @@ name = "bloch"
 description = "A zero-copy-ish parser for the ClickHouse Native format"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 exclude = ["/benches/testdata/*.native", "/benches/testdata/*.rb"]
@@ -31,7 +30,6 @@ uuid = { workspace = true }
 zerocopy = { workspace = true }
 
 [dev-dependencies]
-bumpalo = { workspace = true }
 clickhouse = { workspace = true }
 criterion = { workspace = true }
 env_logger = { workspace = true }

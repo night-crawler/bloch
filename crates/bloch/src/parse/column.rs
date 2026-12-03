@@ -318,7 +318,9 @@ fn json<'a>(
     let (input, shared_data_offsets) =
         take_elements(input, num_rows, 8, "JSON shared data offsets")?;
     if shared_data_offsets
-        .as_chunks::<8>().0.iter()
+        .as_chunks::<8>()
+        .0
+        .iter()
         .any(|offset| offset != &[0; 8])
     {
         cold_path();

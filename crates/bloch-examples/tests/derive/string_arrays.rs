@@ -43,8 +43,7 @@ fn reads_string_arrays() -> Result<(), Box<dyn std::error::Error>> {
     for (index, row) in Row::rows(&block)?.enumerate() {
         let row = row?;
         assert_eq!(row.id, i64::try_from(index)?);
-        let values = row.arr.try_collect_vec_in(std::alloc::System)?;
-        assert_eq!(values.as_slice(), expected[index]);
+        assert_eq!(row.arr.try_collect_vec()?, expected[index]);
     }
     Ok(())
 }

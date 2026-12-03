@@ -17,9 +17,20 @@ fn parse(bytes: &[u8]) -> ParsedBlock<'_> {
 }
 
 fn encode<W: RowWriter>(mut writer: BlockWriter<W>) -> crate::Result<Vec<u8>> {
+    let total_len = writer.total_len();
     let mut out = Vec::new();
     writer.encode(&mut out)?;
+    assert_eq!(out.len(), total_len);
     Ok(out)
+}
+
+#[test]
+fn varuint_len_matches_write_varuint() {
+    for value in [0, 1, 0x7f, 0x80, 0x3fff, 0x4000, u64::MAX] {
+        let mut bytes = Vec::new();
+        write_varuint(value, &mut bytes);
+        assert_eq!(varuint_len(value), bytes.len(), "value {value}");
+    }
 }
 
 fn assert_same_values(expected: &ParsedBlock<'_>, actual: &ParsedBlock<'_>) {
@@ -60,6 +71,9 @@ fn single_column_block(name: &str, writer: &mut dyn ColumnWriter, rows: usize) -
     let mut out = vec![1];
     write_varuint(rows as u64, &mut out);
     writer.flush().unwrap();
+    let mut prefix = Vec::new();
+    writer.write_prefix(&mut prefix).unwrap();
+    assert_eq!(writer.prefix_len(), prefix.len(), "{}", type_name(writer));
     let mut data = Vec::new();
     writer.write_data(&mut data).unwrap();
     assert_eq!(writer.data_len(), data.len(), "{}", type_name(writer));
@@ -474,6 +488,11 @@ fn low_cardinality_index_width_follows_dictionary_size() {
         write_string(b"LowCardinality(String)", &mut overhead);
         // data_len excludes the 8-byte LowCardinality version prefix.
         let expected_len = overhead.len() + 8 + writer.data_len();
+        assert_eq!(
+            writer.total_len(),
+            expected_len,
+            "dictionary of {dictionary_size}"
+        );
         let mut bytes = Vec::new();
         writer.encode(&mut bytes).unwrap();
         assert_eq!(bytes.len(), expected_len, "dictionary of {dictionary_size}");
