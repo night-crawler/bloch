@@ -690,6 +690,48 @@ fn writer_is_reusable_after_encode() {
     assert_same_values(&source, &parse(&blocks[1]));
 }
 
+#[test]
+fn encode_into_writes_the_same_block_as_encode() {
+    let source = parse(include_bytes!("../../testdata/writer_sample.native"));
+    let reader = Sample::from_block(&source).unwrap();
+    let filled_writer = || {
+        let mut writer = BlockWriter::<<SampleItem<'_> as Row>::Writer>::from_reader(&reader);
+        for row in Sample::rows(&source).unwrap() {
+            writer.write(row.unwrap()).unwrap();
+        }
+        writer
+    };
+
+    let mut expected = Vec::new();
+    filled_writer().encode(&mut expected).unwrap();
+    let mut actual = Vec::new();
+    filled_writer().encode_into(&mut actual).unwrap();
+
+    assert_eq!(expected, actual);
+}
+
+#[test]
+fn encode_into_rejects_a_failed_block() {
+    let mut writer = BlockWriter::<<OwnedLcRowItem<'_> as Row>::Writer>::new();
+    let out_of_range = chrono::NaiveDate::from_ymd_opt(1900, 1, 1).unwrap();
+    let row = OwnedLcRowItem {
+        s: "a",
+        n: None,
+        d: out_of_range,
+    };
+    assert!(matches!(
+        writer.write(row),
+        Err(Error::ValueOutOfRange("NaiveDate", "Date", _))
+    ));
+
+    let mut out = Vec::new();
+    assert!(matches!(
+        writer.encode_into(&mut out),
+        Err(Error::WriteFailed)
+    ));
+    assert!(out.is_empty(), "a failed block must not write to `out`");
+}
+
 #[derive(FromBlock, WriteBlock, Copy, Clone)]
 struct OwnedLcRow<'a> {
     s: LcStr<'a>,

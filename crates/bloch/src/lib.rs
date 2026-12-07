@@ -401,18 +401,23 @@ impl<W: writer::RowWriter> BlockWriter<W> {
     /// Writes the block directly to `out` and empties the writer, even on error.
     /// An I/O error can leave a partial block in `out`.
     pub fn encode(&mut self, out: &mut impl io::Write) -> Result<()> {
-        let result = if self.failed {
-            Err(Error::WriteFailed)
-        } else {
-            self.writer.flush().and_then(|()| self.write_block(out))
-        };
+        let result = self.write_block(out);
         self.writer.clear();
         self.rows = 0;
         self.failed = false;
         result
     }
 
-    fn write_block(&self, out: &mut impl io::Write) -> Result<()> {
+    pub fn encode_into(mut self, out: &mut impl io::Write) -> Result<()> {
+        self.write_block(out)
+    }
+
+    fn write_block(&mut self, out: &mut impl io::Write) -> Result<()> {
+        if self.failed {
+            return Err(Error::WriteFailed);
+        }
+        self.writer.flush()?;
+
         let mut header = Vec::with_capacity(20);
 
         writer::write_varuint(W::NUM_COLUMNS as u64, &mut header);

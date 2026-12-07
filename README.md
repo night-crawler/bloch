@@ -295,6 +295,7 @@ string/byte keys; repeated values use borrowed lookups without allocating anothe
 No staging buffer retains input references. Conversion errors are returned by `write`,
 which invalidates the block; `encode` discards a failed block and resets the writer.
 Successful `encode` also resets dictionaries and retains their table and output-buffer capacities.
+`encode_into` consumes the writer instead of resetting it, for a writer that writes one block.
 
 Every reader type except `Value` (JSON/Dynamic) has a writer.
 
