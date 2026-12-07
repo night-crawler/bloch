@@ -539,6 +539,70 @@ fn low_cardinality_hasher_is_selectable() {
     assert_eq!(encode(fx).unwrap(), encode(random).unwrap());
 }
 
+type RandomLc<Inner> = Lc<Inner, std::hash::RandomState>;
+
+#[derive(FromBlock, WriteBlock, Copy, Clone)]
+struct CompositeHashedLcRow<'a> {
+    #[col(writer = Array<RandomLc<Str>>)]
+    tags: reader::Array<'a, LcStr<'a>>,
+    #[col(writer = Array<RandomLc<FixedWidthColumn<U128>>>)]
+    ids: reader::Array<'a, reader::Lc<'a, reader::U128<'a>>>,
+    #[col(writer = Map<RandomLc<Str>, RandomLc<Str>>)]
+    attrs: reader::Map<'a, LcStr<'a>, LcStr<'a>>,
+    #[col(writer = (RandomLc<Str>, Nullable<FixedWidthColumn<U64>>))]
+    pair: reader::Tuple<(LcStr<'a>, reader::Nullable<'a, reader::U64<'a>>)>,
+}
+
+#[derive(FromBlock, WriteBlock, Copy, Clone)]
+struct CompositeDefaultLcRow<'a> {
+    tags: reader::Array<'a, LcStr<'a>>,
+    ids: reader::Array<'a, reader::Lc<'a, reader::U128<'a>>>,
+    attrs: reader::Map<'a, LcStr<'a>, LcStr<'a>>,
+    pair: reader::Tuple<(LcStr<'a>, reader::Nullable<'a, reader::U64<'a>>)>,
+}
+
+#[test]
+fn composite_writers_accept_custom_element_writers() {
+    let mut custom = BlockWriter::<CompositeHashedLcRowWriter>::new();
+    let mut default = BlockWriter::<CompositeDefaultLcRowWriter>::new();
+    for (tags, ids, attrs, pair) in [
+        (
+            &["b", "a", "b"][..],
+            &[1_u128 << 96, 7, 1_u128 << 96][..],
+            &[("k", "v"), ("k", "v2")][..],
+            ("x", Some(9_u64)),
+        ),
+        (&[], &[], &[], ("", None)),
+    ] {
+        custom
+            .write(CompositeHashedLcRowRow {
+                tags,
+                ids,
+                attrs,
+                pair,
+            })
+            .unwrap();
+        default
+            .write(CompositeDefaultLcRowRow {
+                tags,
+                ids,
+                attrs,
+                pair,
+            })
+            .unwrap();
+    }
+    let expected = encode(default).unwrap();
+    assert_eq!(encode(custom).unwrap(), expected);
+
+    let block = parse(&expected);
+    let reader = CompositeHashedLcRow::from_block(&block).unwrap();
+    let mut copied = BlockWriter::<CompositeHashedLcRowWriter>::from_reader(&reader);
+    for row in CompositeHashedLcRow::rows(&block).unwrap() {
+        copied.write(row.unwrap()).unwrap();
+    }
+    assert_eq!(encode(copied).unwrap(), expected);
+}
+
 #[derive(FromBlock, WriteBlock, Copy, Clone)]
 struct MapRow<'a> {
     #[col(name = "m")]

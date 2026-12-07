@@ -16,7 +16,7 @@ use crate::{
         HAS_ADDITIONAL_KEYS_BIT, LOW_CARDINALITY_VERSION, NEED_UPDATE_DICTIONARY_BIT, TUINT8,
         TUINT16, TUINT32,
     },
-    reader,
+    reader::{self, TryRead},
 };
 
 /// Supplies a lookup key and an owned key for the same dictionary value.
@@ -426,24 +426,23 @@ where
     type Writer = Lc<Inner::Writer>;
 }
 
-impl<'a, Inner, S> FromReader<'a, reader::Lc<'a, Inner>> for Lc<Inner::Writer, S>
+impl<'a, R, Inner, S> FromReader<'a, reader::Lc<'a, R>> for Lc<Inner, S>
 where
-    Inner: DefaultWriter<'a> + 'a,
-    Inner::Item: LcKey,
-    Inner::Writer: LcColumn<Key = <Inner::Item as LcKey>::Owned> + Default,
+    R: TryRead<'a> + 'a,
+    R::Item: LcKey,
+    Inner: FromReader<'a, R> + LcColumn<Key = <R::Item as LcKey>::Owned> + Default,
     S: BuildHasher + Default,
 {
-    fn from_reader(reader: &reader::Lc<'a, Inner>) -> Self {
+    fn from_reader(reader: &reader::Lc<'a, R>) -> Self {
         match &reader.dict {
-            Some(dict) => Self::with_capacity(Inner::Writer::from_reader(dict), dict.len()),
+            Some(dict) => Self::with_capacity(Inner::from_reader(dict), dict.len()),
             // An empty source column has no dictionary reader to copy parameters from.
             None => Self::default(),
         }
     }
 
-    fn write_item(&mut self, item: Inner::Item) -> Result<()> {
-        self.dict
-            .write(item, <Inner::Writer as FromReader<Inner>>::write_item)
+    fn write_item(&mut self, item: R::Item) -> Result<()> {
+        self.dict.write(item, <Inner as FromReader<R>>::write_item)
     }
 }
 
@@ -474,25 +473,23 @@ where
     type Writer = LcNullable<Inner::Writer>;
 }
 
-impl<'a, Inner, S> FromReader<'a, reader::LcNullable<'a, Inner>> for LcNullable<Inner::Writer, S>
+impl<'a, R, Inner, S> FromReader<'a, reader::LcNullable<'a, R>> for LcNullable<Inner, S>
 where
-    Inner: DefaultWriter<'a> + 'a,
-    Inner::Item: LcKey,
-    Inner::Writer: LcColumn<Key = <Inner::Item as LcKey>::Owned> + Default,
+    R: TryRead<'a> + 'a,
+    R::Item: LcKey,
+    Inner: FromReader<'a, R> + LcColumn<Key = <R::Item as LcKey>::Owned> + Default,
     S: BuildHasher + Default,
 {
-    fn from_reader(reader: &reader::LcNullable<'a, Inner>) -> Self {
+    fn from_reader(reader: &reader::LcNullable<'a, R>) -> Self {
         match &reader.dict {
-            Some(dict) => Self::with_capacity(Inner::Writer::from_reader(dict), dict.len()),
+            Some(dict) => Self::with_capacity(Inner::from_reader(dict), dict.len()),
             None => Self::default(),
         }
     }
 
-    fn write_item(&mut self, item: Option<Inner::Item>) -> Result<()> {
+    fn write_item(&mut self, item: Option<R::Item>) -> Result<()> {
         match item {
-            Some(item) => self
-                .dict
-                .write(item, <Inner::Writer as FromReader<Inner>>::write_item),
+            Some(item) => self.dict.write(item, <Inner as FromReader<R>>::write_item),
             None => {
                 self.dict.push_default();
                 Ok(())

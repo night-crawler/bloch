@@ -6,7 +6,10 @@ use std::{
 use super::{
     ColumnWriter, DefaultWriter, FromReader, IntoVariant, ValueWriter, VariantValue, write_offsets,
 };
-use crate::{Result, reader};
+use crate::{
+    Result,
+    reader::{self, TryRead},
+};
 
 pub struct Nullable<Inner: ColumnWriter> {
     nulls: Vec<u8>,
@@ -74,14 +77,16 @@ impl<'a, Inner: DefaultWriter<'a> + 'a> DefaultWriter<'a> for reader::Nullable<'
     type Writer = Nullable<Inner::Writer>;
 }
 
-impl<'a, Inner: DefaultWriter<'a> + 'a> FromReader<'a, reader::Nullable<'a, Inner>>
-    for Nullable<Inner::Writer>
+impl<'a, R, Inner> FromReader<'a, reader::Nullable<'a, R>> for Nullable<Inner>
+where
+    R: TryRead<'a> + 'a,
+    Inner: FromReader<'a, R>,
 {
-    fn from_reader(reader: &reader::Nullable<'a, Inner>) -> Self {
-        Self::new(Inner::Writer::from_reader(&reader.inner))
+    fn from_reader(reader: &reader::Nullable<'a, R>) -> Self {
+        Self::new(Inner::from_reader(&reader.inner))
     }
 
-    fn write_item(&mut self, item: Option<Inner::Item>) -> Result<()> {
+    fn write_item(&mut self, item: Option<R::Item>) -> Result<()> {
         match item {
             Some(value) => {
                 self.nulls.push(0);
@@ -203,11 +208,13 @@ impl<'a, Inner: DefaultWriter<'a> + 'a> DefaultWriter<'a> for reader::Array<'a, 
     type Writer = Array<Inner::Writer>;
 }
 
-impl<'a, Inner: DefaultWriter<'a> + 'a> FromReader<'a, reader::Array<'a, Inner>>
-    for Array<Inner::Writer>
+impl<'a, Inner, Values> FromReader<'a, reader::Array<'a, Inner>> for Array<Values>
+where
+    Inner: TryRead<'a> + 'a,
+    Values: FromReader<'a, Inner>,
 {
     fn from_reader(reader: &reader::Array<'a, Inner>) -> Self {
-        let mut values = Inner::Writer::from_reader(&reader.values);
+        let mut values = Values::from_reader(&reader.values);
         values.reserve(reader.values.len());
         Self::new(values)
     }
@@ -307,15 +314,17 @@ where
     type Writer = Map<K::Writer, V::Writer>;
 }
 
-impl<'a, K, V> FromReader<'a, reader::Map<'a, K, V>> for Map<K::Writer, V::Writer>
+impl<'a, K, V, Keys, Values> FromReader<'a, reader::Map<'a, K, V>> for Map<Keys, Values>
 where
-    K: DefaultWriter<'a> + 'a,
-    V: DefaultWriter<'a> + 'a,
+    K: TryRead<'a> + 'a,
+    V: TryRead<'a> + 'a,
+    Keys: FromReader<'a, K>,
+    Values: FromReader<'a, V>,
 {
     fn from_reader(reader: &reader::Map<'a, K, V>) -> Self {
-        let mut keys = K::Writer::from_reader(&reader.keys);
+        let mut keys = Keys::from_reader(&reader.keys);
         keys.reserve(reader.keys.len());
-        let mut values = V::Writer::from_reader(&reader.values);
+        let mut values = Values::from_reader(&reader.values);
         values.reserve(reader.values.len());
         Self::new(keys, values)
     }
@@ -356,8 +365,8 @@ where
 }
 
 macro_rules! tuples {
-    ($($idx:tt => $t:ident),+) => {
-        impl<$($t: ColumnWriter,)+> ColumnWriter for ($($t,)+) {
+    ($($idx:tt => $r:ident: $w:ident),+) => {
+        impl<$($w: ColumnWriter,)+> ColumnWriter for ($($w,)+) {
             fn type_name(&self) -> Cow<'static, str> {
                 let names = [$(self.$idx.type_name(),)+];
                 format!("Tuple({})", names.join(",")).into()
@@ -398,25 +407,25 @@ macro_rules! tuples {
             }
         }
 
-        impl<'a, $($t: DefaultWriter<'a> + 'a,)+> DefaultWriter<'a> for reader::Tuple<($($t,)+)> {
-            type Writer = ($($t::Writer,)+);
+        impl<'a, $($r: DefaultWriter<'a> + 'a,)+> DefaultWriter<'a> for reader::Tuple<($($r,)+)> {
+            type Writer = ($($r::Writer,)+);
         }
 
-        impl<'a, $($t: DefaultWriter<'a> + 'a,)+> FromReader<'a, reader::Tuple<($($t,)+)>>
-            for ($($t::Writer,)+)
+        impl<'a, $($r: TryRead<'a> + 'a, $w: FromReader<'a, $r>,)+>
+            FromReader<'a, reader::Tuple<($($r,)+)>> for ($($w,)+)
         {
-            fn from_reader(reader: &reader::Tuple<($($t,)+)>) -> Self {
-                ($($t::Writer::from_reader(&reader.0.$idx),)+)
+            fn from_reader(reader: &reader::Tuple<($($r,)+)>) -> Self {
+                ($($w::from_reader(&reader.0.$idx),)+)
             }
 
-            fn write_item(&mut self, item: ($($t::Item,)+)) -> Result<()> {
+            fn write_item(&mut self, item: ($($r::Item,)+)) -> Result<()> {
                 $(self.$idx.write_item(item.$idx)?;)+
                 Ok(())
             }
         }
 
-        impl<$($t: ValueWriter,)+> ValueWriter for ($($t,)+) {
-            type Value<'a> = ($($t::Value<'a>,)+);
+        impl<$($w: ValueWriter,)+> ValueWriter for ($($w,)+) {
+            type Value<'a> = ($($w::Value<'a>,)+);
 
             fn write(&mut self, value: Self::Value<'_>) -> Result<()> {
                 $(self.$idx.write(value.$idx)?;)+
@@ -426,16 +435,16 @@ macro_rules! tuples {
     };
 }
 
-tuples!(0 => A);
-tuples!(0 => A, 1 => B);
-tuples!(0 => A, 1 => B, 2 => C);
-tuples!(0 => A, 1 => B, 2 => C, 3 => D);
-tuples!(0 => A, 1 => B, 2 => C, 3 => D, 4 => E);
-tuples!(0 => A, 1 => B, 2 => C, 3 => D, 4 => E, 5 => F);
-tuples!(0 => A, 1 => B, 2 => C, 3 => D, 4 => E, 5 => F, 6 => G);
-tuples!(0 => A, 1 => B, 2 => C, 3 => D, 4 => E, 5 => F, 6 => G, 7 => H);
-tuples!(0 => A, 1 => B, 2 => C, 3 => D, 4 => E, 5 => F, 6 => G, 7 => H, 8 => I);
-tuples!(0 => A, 1 => B, 2 => C, 3 => D, 4 => E, 5 => F, 6 => G, 7 => H, 8 => I, 9 => J);
+tuples!(0 => R0: W0);
+tuples!(0 => R0: W0, 1 => R1: W1);
+tuples!(0 => R0: W0, 1 => R1: W1, 2 => R2: W2);
+tuples!(0 => R0: W0, 1 => R1: W1, 2 => R2: W2, 3 => R3: W3);
+tuples!(0 => R0: W0, 1 => R1: W1, 2 => R2: W2, 3 => R3: W3, 4 => R4: W4);
+tuples!(0 => R0: W0, 1 => R1: W1, 2 => R2: W2, 3 => R3: W3, 4 => R4: W4, 5 => R5: W5);
+tuples!(0 => R0: W0, 1 => R1: W1, 2 => R2: W2, 3 => R3: W3, 4 => R4: W4, 5 => R5: W5, 6 => R6: W6);
+tuples!(0 => R0: W0, 1 => R1: W1, 2 => R2: W2, 3 => R3: W3, 4 => R4: W4, 5 => R5: W5, 6 => R6: W6, 7 => R7: W7);
+tuples!(0 => R0: W0, 1 => R1: W1, 2 => R2: W2, 3 => R3: W3, 4 => R4: W4, 5 => R5: W5, 6 => R6: W6, 7 => R7: W7, 8 => R8: W8);
+tuples!(0 => R0: W0, 1 => R1: W1, 2 => R2: W2, 3 => R3: W3, 4 => R4: W4, 5 => R5: W5, 6 => R6: W6, 7 => R7: W7, 8 => R8: W8, 9 => R9: W9);
 
 pub struct Variant<V: VariantValue> {
     discriminators: Vec<u8>,
