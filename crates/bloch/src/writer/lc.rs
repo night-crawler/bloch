@@ -116,8 +116,8 @@ lc_key!(
     rust_decimal::Decimal = rust_decimal::Decimal::ZERO,
 );
 lc_key!(
-    f32 => u32 = 0, |v| v.to_bits();
-    f64 => u64 = 0, |v| v.to_bits();
+    f32 => u32 = 0, |v| v.to_bits().rotate_left(16);
+    f64 => u64 = 0, |v| v.to_bits().rotate_left(32);
     half::bf16 => u16 = 0, |v| v.to_bits();
     chrono::DateTime<chrono_tz::Tz> => (i64, u32) = (0, 0), |v| (v.timestamp(), v.timestamp_subsec_nanos());
     chrono::DateTime<chrono::Utc> => (i64, u32) = (0, 0), |v| (v.timestamp(), v.timestamp_subsec_nanos());
