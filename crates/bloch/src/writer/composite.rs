@@ -54,6 +54,7 @@ impl<Inner: ColumnWriter> ColumnWriter for Nullable<Inner> {
         self.nulls.len() + self.inner.data_len()
     }
 
+    #[inline(always)]
     fn push_default(&mut self) {
         self.nulls.push(1);
         self.inner.push_default();
@@ -104,6 +105,7 @@ where
 impl<Inner: ValueWriter> ValueWriter for Nullable<Inner> {
     type Value<'a> = Option<Inner::Value<'a>>;
 
+    #[inline(always)]
     fn write(&mut self, value: Option<Inner::Value<'_>>) -> Result<()> {
         match value {
             Some(value) => {

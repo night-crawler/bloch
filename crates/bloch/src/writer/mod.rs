@@ -87,6 +87,18 @@ pub trait FixedWidth {
 
     /// Appends exactly [`Self::width`] bytes, or fails without touching `data`.
     fn write(&self, value: Self::Value<'_>, data: &mut Vec<u8>) -> Result<()>;
+
+    /// Appends values in order. An error need not undo earlier writes.
+    fn write_slice(&self, values: &[Self::Value<'_>], data: &mut Vec<u8>) -> Result<()>
+    where
+        for<'a> Self::Value<'a>: Copy,
+    {
+        data.reserve(values.len() * self.width());
+        for &value in values {
+            self.write(value, data)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -165,11 +177,7 @@ impl<T: FixedWidth> ValueWriter for FixedWidthColumn<T> {
     where
         for<'a> Self::Value<'a>: Copy,
     {
-        self.reserve(values.len());
-        for &value in values {
-            self.write(value)?;
-        }
-        Ok(())
+        self.ty.write_slice(values, &mut self.data)
     }
 }
 
@@ -347,8 +355,29 @@ fn write_le<T: Copy, const N: usize>(
     Ok(())
 }
 
+fn write_full_width_le<T, const N: usize>(
+    values: &[T],
+    to_le_bytes: impl Fn(T) -> [u8; N],
+    out: &mut dyn Write,
+) -> io::Result<()>
+where
+    T: Copy + zerocopy::IntoBytes + zerocopy::Immutable,
+{
+    // On a little-endian target `values` already holds the bytes of the column, so we give that
+    // memory to `out` in one call and keep `to_le_bytes` for big-endian targets. A closure that
+    // narrows the value, for example a `u32` index to the two bytes of `UInt16`, would then write
+    // two bytes per value on one target and four on the other. We reject such a closure at
+    // compile time.
+    const { assert!(N == size_of::<T>()) };
+    if cfg!(target_endian = "little") {
+        out.write_all(zerocopy::IntoBytes::as_bytes(values))
+    } else {
+        write_le(values, to_le_bytes, out)
+    }
+}
+
 fn write_offsets(offsets: &[u64], out: &mut dyn Write) -> io::Result<()> {
-    write_le(offsets, u64::to_le_bytes, out)
+    write_full_width_le(offsets, u64::to_le_bytes, out)
 }
 
 fn write_quoted(value: &str, out: &mut String) {

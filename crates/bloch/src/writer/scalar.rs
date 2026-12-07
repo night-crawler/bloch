@@ -22,8 +22,25 @@ fn uuid_bytes(value: uuid::Uuid) -> [u8; 16] {
     bytes
 }
 
+// An `Array(UInt32)` cell arrives as a `&[u32]`, and on a little-endian target that slice already
+// holds the bytes of the column. We mark such a type `memory_is_wire_on_le` so that `write_slice`
+// appends the whole slice in one copy. A one-byte type has no byte order, so we mark it
+// `memory_is_wire` and it gets the same `write_slice` on every target.
 macro_rules! scalars {
-    ($($name:ident: $item:ty => $type_name:literal, $width:literal, |$v:ident| $bytes:expr;)+) => {$(
+    (@write_slice memory_is_wire) => {
+        fn write_slice(&self, values: &[Self::Value<'_>], data: &mut Vec<u8>) -> Result<()> {
+            data.extend_from_slice(zerocopy::IntoBytes::as_bytes(values));
+            Ok(())
+        }
+    };
+    (@write_slice memory_is_wire_on_le) => {
+        #[cfg(target_endian = "little")]
+        scalars!(@write_slice memory_is_wire);
+    };
+    ($(
+        $name:ident: $item:ty => $type_name:literal, $width:literal, |$v:ident| $bytes:expr
+        $(, $memory:ident)?;
+    )+) => {$(
         #[doc = concat!("Encodes `", stringify!($item), "` as ClickHouse `", $type_name, "`.")]
         #[derive(Default, Clone, Copy)]
         pub struct $name;
@@ -39,11 +56,21 @@ macro_rules! scalars {
                 $width
             }
 
+            // A column that is NULL in most rows calls this once per row. We give the width as a
+            // constant so that the compiler can write the zeros as one store of a known size.
+            #[inline(always)]
+            fn push_default(&self, data: &mut Vec<u8>) {
+                data.extend_from_slice(&[0; $width]);
+            }
+
+            #[inline(always)]
             fn write(&self, $v: Self::Value<'_>, data: &mut Vec<u8>) -> Result<()> {
                 let bytes: [u8; $width] = $bytes;
                 data.extend_from_slice(&bytes);
                 Ok(())
             }
+
+            $(scalars!(@write_slice $memory);)?
         }
 
         impl<'a> DefaultWriter<'a> for reader::$name<'a> {
@@ -63,22 +90,22 @@ macro_rules! scalars {
 }
 
 scalars! {
-    I8: i8 => "Int8", 1, |v| v.to_le_bytes();
-    I16: i16 => "Int16", 2, |v| v.to_le_bytes();
-    I32: i32 => "Int32", 4, |v| v.to_le_bytes();
-    I64: i64 => "Int64", 8, |v| v.to_le_bytes();
-    I128: i128 => "Int128", 16, |v| v.to_le_bytes();
+    I8: i8 => "Int8", 1, |v| v.to_le_bytes(), memory_is_wire;
+    I16: i16 => "Int16", 2, |v| v.to_le_bytes(), memory_is_wire_on_le;
+    I32: i32 => "Int32", 4, |v| v.to_le_bytes(), memory_is_wire_on_le;
+    I64: i64 => "Int64", 8, |v| v.to_le_bytes(), memory_is_wire_on_le;
+    I128: i128 => "Int128", 16, |v| v.to_le_bytes(), memory_is_wire_on_le;
     I256: &'a crate::I256 => "Int256", 32, |v| *v.as_le_bytes();
-    U8: u8 => "UInt8", 1, |v| v.to_le_bytes();
-    U16: u16 => "UInt16", 2, |v| v.to_le_bytes();
-    U32: u32 => "UInt32", 4, |v| v.to_le_bytes();
-    U64: u64 => "UInt64", 8, |v| v.to_le_bytes();
-    U128: u128 => "UInt128", 16, |v| v.to_le_bytes();
+    U8: u8 => "UInt8", 1, |v| v.to_le_bytes(), memory_is_wire;
+    U16: u16 => "UInt16", 2, |v| v.to_le_bytes(), memory_is_wire_on_le;
+    U32: u32 => "UInt32", 4, |v| v.to_le_bytes(), memory_is_wire_on_le;
+    U64: u64 => "UInt64", 8, |v| v.to_le_bytes(), memory_is_wire_on_le;
+    U128: u128 => "UInt128", 16, |v| v.to_le_bytes(), memory_is_wire_on_le;
     U256: &'a crate::U256 => "UInt256", 32, |v| *v.as_le_bytes();
-    F32: f32 => "Float32", 4, |v| v.to_le_bytes();
-    F64: f64 => "Float64", 8, |v| v.to_le_bytes();
+    F32: f32 => "Float32", 4, |v| v.to_le_bytes(), memory_is_wire_on_le;
+    F64: f64 => "Float64", 8, |v| v.to_le_bytes(), memory_is_wire_on_le;
     Bf16: half::bf16 => "BFloat16", 2, |v| v.to_le_bytes();
-    Bool: bool => "Bool", 1, |v| [u8::from(v)];
+    Bool: bool => "Bool", 1, |v| [u8::from(v)], memory_is_wire;
     Uuid: uuid::Uuid => "UUID", 16, |v| uuid_bytes(v);
     Ipv4: Ipv4Addr => "IPv4", 4, |v| u32::from(v).to_le_bytes();
     Ipv6: Ipv6Addr => "IPv6", 16, |v| v.octets();

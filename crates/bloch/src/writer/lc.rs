@@ -8,7 +8,7 @@ use rustc_hash::FxBuildHasher;
 
 use super::{
     Bytes, ColumnWriter, DefaultWriter, FixedWidth, FixedWidthColumn, FromReader, Str, ValueWriter,
-    write_le,
+    write_full_width_le, write_le,
 };
 use crate::{
     Result,
@@ -285,7 +285,7 @@ impl<Inner: LcColumn, S: BuildHasher + Default> Dictionary<Inner, S> {
                 },
                 out,
             ),
-            _ => write_le(&self.indices, u32::to_le_bytes, out),
+            _ => write_full_width_le(&self.indices, u32::to_le_bytes, out),
         }
     }
 

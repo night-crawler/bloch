@@ -304,6 +304,36 @@ fn fixed_width_slice_keeps_successful_prefix_on_conversion_error() {
 }
 
 #[test]
+fn fixed_width_slices_encode_like_single_values() {
+    fn check<T>(values: &[T::Value<'static>])
+    where
+        T: FixedWidth + Default,
+        for<'a> T::Value<'a>: Copy,
+    {
+        let mut single = FixedWidthColumn::<T>::default();
+        for &value in values {
+            single.write(value).unwrap();
+        }
+        let mut slice = FixedWidthColumn::<T>::default();
+        slice.write_slice(values).unwrap();
+        assert_eq!(slice.data, single.data, "{}", slice.type_name());
+    }
+    check::<Bool>(&[true, false, true]);
+    check::<I8>(&[i8::MIN, -1, 0, i8::MAX]);
+    check::<U8>(&[0, 1, u8::MAX]);
+    check::<I16>(&[i16::MIN, -2, 0x0102]);
+    check::<U16>(&[0x0102, u16::MAX]);
+    check::<I32>(&[i32::MIN, -2, 0x0102_0304]);
+    check::<U32>(&[0x0102_0304, u32::MAX]);
+    check::<I64>(&[i64::MIN, -2, 0x0102_0304_0506_0708]);
+    check::<U64>(&[0x0102_0304_0506_0708, u64::MAX]);
+    check::<I128>(&[i128::MIN, -2, 1 << 100]);
+    check::<U128>(&[1 << 100, u128::MAX]);
+    check::<F32>(&[1.5, -0.0, f32::NAN]);
+    check::<F64>(&[1.5, -0.0, f64::NAN]);
+}
+
+#[test]
 fn encode_streams_into_a_compressing_writer() {
     use std::io::Read as _;
 
