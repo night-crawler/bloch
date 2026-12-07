@@ -28,6 +28,7 @@ macro_rules! geo {
                 ColumnWriter::write_data(&self.0, out)
             }
 
+            #[inline(always)]
             fn data_len(&self) -> usize {
                 ColumnWriter::data_len(&self.0)
             }

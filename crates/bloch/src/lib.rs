@@ -381,6 +381,7 @@ impl<W: writer::RowWriter> BlockWriter<W> {
 
     /// Returns the number of column data bytes. This excludes the block header,
     /// column names, type names, and serialization prefixes.
+    #[inline(always)]
     pub fn data_len(&self) -> usize {
         self.writer.data_len()
     }

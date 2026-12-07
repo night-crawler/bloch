@@ -289,6 +289,7 @@ impl<Inner: LcColumn, S: BuildHasher + Default> Dictionary<Inner, S> {
         }
     }
 
+    #[inline(always)]
     fn data_len(&self) -> usize {
         if self.indices.is_empty() {
             return 0;
@@ -361,6 +362,7 @@ macro_rules! lc_writer {
                 self.dict.write_data(out)
             }
 
+            #[inline(always)]
             fn data_len(&self) -> usize {
                 self.dict.data_len()
             }

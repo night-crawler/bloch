@@ -542,6 +542,7 @@ fn derive_write_block_inner(input: &DeriveInput) -> Result<TokenStream2, syn::Er
                 #(#clear_fields)*
             }
 
+            #[inline(always)]
             fn data_len(&self) -> usize {
                 0 #(#data_len_fields)*
             }

@@ -49,6 +49,7 @@ impl<Inner: ColumnWriter> ColumnWriter for Nullable<Inner> {
         self.inner.write_data(out)
     }
 
+    #[inline(always)]
     fn data_len(&self) -> usize {
         self.nulls.len() + self.inner.data_len()
     }
@@ -181,6 +182,7 @@ impl<Values: ColumnWriter> ColumnWriter for Array<Values> {
         self.values.write_data(out)
     }
 
+    #[inline(always)]
     fn data_len(&self) -> usize {
         self.offsets.len() * size_of::<u64>() + self.values.data_len()
     }
@@ -282,6 +284,7 @@ impl<Keys: ColumnWriter, Values: ColumnWriter> ColumnWriter for Map<Keys, Values
         self.values.write_data(out)
     }
 
+    #[inline(always)]
     fn data_len(&self) -> usize {
         self.offsets.len() * size_of::<u64>() + self.keys.data_len() + self.values.data_len()
     }
@@ -385,6 +388,7 @@ macro_rules! tuples {
                 Ok(())
             }
 
+            #[inline(always)]
             fn data_len(&self) -> usize {
                 0 $(+ self.$idx.data_len())+
             }
@@ -508,6 +512,7 @@ impl<V: VariantValue> ColumnWriter for Variant<V> {
         self.columns.write_data(out)
     }
 
+    #[inline(always)]
     fn data_len(&self) -> usize {
         self.discriminators.len() + self.columns.data_len()
     }

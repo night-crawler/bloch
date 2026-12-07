@@ -136,6 +136,7 @@ impl<T: FixedWidth> ColumnWriter for FixedWidthColumn<T> {
         out.write_all(&self.data)
     }
 
+    #[inline(always)]
     fn data_len(&self) -> usize {
         self.data.len()
     }
@@ -214,6 +215,7 @@ impl<A: RowWriter, B: RowWriter> RowWriter for (A, B) {
         self.1.clear();
     }
 
+    #[inline(always)]
     fn data_len(&self) -> usize {
         self.0.data_len() + self.1.data_len()
     }

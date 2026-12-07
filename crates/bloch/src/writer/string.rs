@@ -33,6 +33,7 @@ macro_rules! strings {
                 out.write_all(&self.data)
             }
 
+            #[inline(always)]
             fn data_len(&self) -> usize {
                 self.data.len()
             }
