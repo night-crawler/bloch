@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Top-down pipeline breakdown of the row loop: where do the issue slots go?
+"""Report how the CPU uses pipeline slots while reading rows.
 
-Level 1 splits slots into retiring / frontend bound / backend bound / bad speculation;
-`--l2` refines each (memory vs cpu backend stalls, mispredicts vs restarts, ...). Uses the
-kernel's `perf stat -M PipelineL1|PipelineL2` metric groups, so the names are the CPU
-vendor's. Level 2 multiplexes counters; run it a couple of times if a number looks odd.
+Level 1 reports retiring instructions, frontend and backend stalls, and bad speculation.
+Use `--l2` for a finer breakdown. `perf` uses the CPU vendor's metric names and multiplexes
+level 2 counters; repeat the run if those estimates vary.
 
     scripts/perf_topdown.py
     scripts/perf_topdown.py --l2 --bin /tmp/rows-before
@@ -23,7 +22,7 @@ def metrics(binary, iters: int, cpu: int, group: str) -> list[tuple[str, float]]
     found = []
     for line in csv.splitlines():
         fields = line.split(",")
-        # metric rows end with `<value>,%  <metric name>`; the unit and name share a field
+        # perf puts the percent sign and metric name in the same CSV field.
         if len(fields) >= 7 and fields[5] and fields[6].startswith("%"):
             found.append((fields[6].removeprefix("%").strip(), float(fields[5])))
     if not found:

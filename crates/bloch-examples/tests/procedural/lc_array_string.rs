@@ -34,19 +34,6 @@ fn lc_array_string() -> TestResult {
     let buf = std::fs::read(crate::common::fixture("array_lc_string.native"))?;
     let (_, block) = parse_single(&buf)?;
 
-    // 0,"['apple', 'banana', 'cherry']"
-    // 1,"['date', 'elderberry']"
-    // 2,"['fig', 'grape', 'honeydew']"
-    // 3,['kiwi']
-    // 4,[]
-    // 5,"['lemon', 'mango']"
-    // 6,"['apple', 'banana', 'cherry', 'date']"
-    // 7,"['elderberry', 'fig', 'grape']"
-    // 8,"['honeydew', 'kiwi', 'lemon']"
-    // 9,"['mango', 'apple', 'banana']"
-    // 10,"['cherry', 'date', 'elderberry']"
-    // 11,"['fig', 'grape', 'honeydew', 'kiwi']"
-
     let expected_arrays = [
         vec!["apple", "banana", "cherry"],
         vec!["date", "elderberry"],

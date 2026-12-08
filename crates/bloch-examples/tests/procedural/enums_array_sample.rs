@@ -29,13 +29,6 @@ fn enums_array_sample() -> TestResult {
     let data = std::fs::read(crate::common::fixture("enums_array_sample.native"))?;
     let (_, block) = parse_single(&data)?;
 
-    // 0,"['Red', 'Green']",['Foo']
-    // 1,"['Blue', 'Red']",['Bar']
-    // 2,['Green'],"['Foo', 'Bar']"
-    // 3,[],['Foo']
-    // 4,"['Red', 'Blue']",[]
-    // 5,"['Green', 'Red', 'Blue']",['Bar']
-
     let expected_e8 = [
         vec!["Red", "Green"],
         vec!["Blue", "Red"],

@@ -124,7 +124,6 @@ impl<'a> Type<'a> {
         }
     }
 
-    /// A zero-block corner case.
     fn empty_header(&self) -> TypeHeader<'a> {
         match self {
             Type::Nullable(inner) => inner.empty_header(),
@@ -233,13 +232,11 @@ impl<'a> Type<'a> {
     }
 }
 
-/// BASIC-mode discriminator
+// In BASIC mode each row has a discriminator byte, but each type stores only its own rows.
 struct Discriminators<'a> {
-    /// Raw discriminators slice
     raw: &'a [u8],
-    /// Index of the type's sub-column
+    // For each non-NULL row, its position within the subcolumn selected by `raw`.
     offsets: Box<[u32]>,
-    /// Number of rows in each type's sub-column
     row_counts: Vec<u32>,
 }
 
@@ -316,11 +313,15 @@ fn json<'a>(
 
     let marker = Mark::Json(Json::new(paths, path_columns, num_typed_paths, num_rows)?);
 
+    // After the path columns, ClickHouse writes a shared-data map. Even an empty map
+    // has one cumulative offset per row.
     let (input, shared_data_offsets) =
         take_elements(input, num_rows, 8, "JSON shared data offsets")?;
     if shared_data_offsets
-        .chunks_exact(8)
-        .any(|offset| offset != [0; 8])
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .any(|offset| offset != &[0; 8])
     {
         cold_path();
         return Err(Error::NotImplemented(
@@ -385,7 +386,6 @@ fn nullable<'a>(
         cold_path();
         return Err(Error::Length(ctx.num_rows));
     };
-    // here we pass through the header
     let (input, marker) = inner.decode(ctx.fork(input), header)?;
     let mark_nullable = Nullable {
         mask,
@@ -591,11 +591,13 @@ pub(super) fn string<'a>(ctx: &ParseContext<'a>) -> IResult<&'a [u8], StringView
     while written < num_rows {
         let s;
         (input, s) = parse_var_str_bytes(input)?;
+        // SAFETY: each parsed string consumes at least one length byte. Including this
+        // string, we've read at most min(num_rows, initial input length) strings.
         unsafe { spare.get_unchecked_mut(written).write(BStr::new(s)) };
         written += 1;
     }
 
-    // SAFETY: we set the len that is equal to the allocated capacity
+    // SAFETY: the loop initialized every slot in 0..written.
     unsafe { strings.set_len(written) };
 
     Ok((

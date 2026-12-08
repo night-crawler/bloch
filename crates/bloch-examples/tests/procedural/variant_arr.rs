@@ -48,15 +48,9 @@ fn variant_arr() -> TestResult {
     let data = std::fs::read(crate::common::fixture("variant_arr.native"))?;
     let (_, block) = parse_single(&data)?;
 
-    // │  0 │ ['string value',12345,[1,2,3],'{"key":"value"}'] │
-    // │  1 │ ['another string',1232,[4,5],'{"array":[6,7]}']  │
-    // │  2 │ ['more strings',3333,[],'{"nested":{"a":"1"}}']  │
-    // │  3 │ ['test json',44,[8,9],'{"boolean":true}']        │
-
     let variant_marker = &block.markers[1];
     assert_eq!(block.num_rows, 4, "Expected 4 rows in variant_arr");
 
-    // Every row is [String, Int64, Array(UInt64), JSON]; the JSON is given as its first path.
     let expected: [(&str, i64, &[u64], &str); 4] = [
         ("string value", 12345, &[1, 2, 3], "key"),
         ("another string", 1232, &[4, 5], "array"),

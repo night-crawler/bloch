@@ -22,8 +22,7 @@ insert into named_tuple (id, tup) values
 select * from named_tuple order by id format Native;
 "#;
 
-// Field order deliberately differs from the ClickHouse tuple definition.
-// Named tuple fields are resolved through `#[col(name = ...)]`.
+// We reverse the SQL field order to exercise lookup by name.
 #[derive(FromBlock, Copy, Clone)]
 struct Fruit<'a> {
     rank: I64<'a>,

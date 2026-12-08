@@ -32,6 +32,24 @@ impl<'a> LowCardinality<'a> {
     }
 
     #[inline(always)]
+    pub fn key(&self, index: usize) -> crate::Result<Option<(&Mark<'a>, usize)>> {
+        self.not_nullable()?;
+        match self.value_index(index)? {
+            Some(value_index) => Ok(Some((self.keys()?, value_index))),
+            None => Ok(None),
+        }
+    }
+
+    #[inline(always)]
+    pub fn opt_key(&self, index: usize) -> crate::Result<Option<Option<(&Mark<'a>, usize)>>> {
+        match self.value_index(index)? {
+            None => Ok(None),
+            Some(value_index) if self.is_null(value_index) => Ok(Some(None)),
+            Some(value_index) => Ok(Some(Some((self.keys()?, value_index)))),
+        }
+    }
+
+    #[inline(always)]
     fn str_keys(&self) -> crate::Result<StrKeys<'a, '_>> {
         match self.keys()? {
             Mark::String(keys) => Ok(StrKeys(keys)),
@@ -45,9 +63,8 @@ impl<'a> LowCardinality<'a> {
 
     #[inline(always)]
     pub(crate) const fn is_null(&self, value_index: usize) -> bool {
-        // The wire carries the NULL placeholder as the nested type's default (`""` for String).
-        // Taking blindly a value by index is wrong.
-        // == 0`, identifies it.
+        // Slot zero holds the nested type's default (e.g. "" for String), so only
+        // the slot number distinguishes NULL from a real default value.
         self.is_nullable && value_index == 0
     }
 
@@ -186,11 +203,11 @@ impl<'data> Iterator for StrIter<'data, '_> {
 
 impl ExactSizeIterator for StrIter<'_, '_> {}
 
-/// Iterator over raw string keys of a `LowCardinality` nullable column slice
+/// Iterates over a string dictionary column in row order, yielding `None` for a NULL row.
 pub struct OptStrIter<'data: 'keys, 'keys> {
     lc: &'keys LowCardinality<'data>,
     indices: IndicesIter<'data>,
-    // It's cached here to skip more matching
+    // We cache the dictionary slice so each row needs only an index lookup.
     keys: StrKeys<'data, 'keys>,
 }
 
@@ -263,8 +280,7 @@ impl<'a> Indices<'a> {
         }
     }
 
-    /// # Safety
-    /// `index < self.len()`.
+    /// SAFETY: the caller must ensure index < self.len().
     #[inline(always)]
     pub(crate) unsafe fn get_unchecked(self, index: usize) -> crate::Result<usize> {
         unsafe {

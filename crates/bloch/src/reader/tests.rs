@@ -463,7 +463,6 @@ fn array_try_as_slice() -> TestResult {
         ]
     );
 
-    // the slice matches element-wise iteration
     let iterated = row
         .u128_array
         .map(|v| v.map_err(Into::into))
@@ -521,8 +520,7 @@ fn derive_iter_blocks_flat() -> TestResult {
 
 #[test]
 fn iter_blocks_size_hint_bounds_error_items() {
-    // The `id` column is missing, so each block yields exactly one `Err`
-    // regardless of `num_rows`.
+    // Omitting `id` makes even a zero-row block yield one error.
     #[derive(FromBlock, Copy, Clone)]
     struct Row<'a> {
         id: I64<'a>,
@@ -564,7 +562,7 @@ fn try_read_out_of_bounds() -> TestResult {
 
 #[test]
 fn named_tuple_by_name() -> TestResult {
-    // Field order deliberately doesn't match the def
+    // Reverse the fixture's field order to distinguish lookup by name from lookup by position.
     #[derive(FromBlock, Copy, Clone)]
     struct Fruit<'a> {
         rank: I64<'a>,
@@ -635,8 +633,8 @@ fn col_tuple_reads_named_tuple_positionally() -> TestResult {
 
 #[test]
 fn empty_tuple_keeps_row_count() -> TestResult {
-    // Needs a ClickHouse 26.8 server and client: a 25.3 client desynchronises on the
-    // Array(Tuple()) column, so the stream cannot be captured there.
+    // Capture this fixture with a ClickHouse 26.8 server and client. The 25.3
+    // client loses its place in the stream when it reads Array(Tuple()).
     const _SQL: &str = r#"
 select
     tuple()            as t,
@@ -680,7 +678,7 @@ from numbers(2) format Native;
 
 #[test]
 fn derive_variant_enum() -> TestResult {
-    // Variants in the server-canonicalized order of Variant(Array(Int64), Int64, String).
+    // Match the fixture's discriminator order: Array(Int64), Int64, String.
     #[derive(FromVariant)]
     enum Var<'a> {
         Arr(ArrayIter<'a, I64<'a>>),
@@ -739,13 +737,12 @@ fn variant_null_rows_and_arity() -> TestResult {
     use crate::mark::{Mark, Variant as VariantMark};
     use crate::slice::ByteView;
 
-    // No lifetime on purpose: exercises the synthesized-lifetime derive path.
+    // The derive must supply its own reader lifetime when the enum borrows nothing.
     #[derive(FromVariant)]
     enum JustNum {
         Num(i64),
     }
 
-    // Enum arity must match the number of inner types.
     #[derive(FromVariant)]
     #[expect(dead_code, reason = "construction is expected to fail")]
     enum TooWide<'a> {
@@ -918,8 +915,7 @@ fn string_readers_separate_bytes_checked_and_trusted_utf8() -> TestResult {
     let checked = Str::try_from(&valid_mark)?;
     assert_eq!(checked.try_read(0)?, "valid");
 
-    // Trusted readers never validate: construction succeeds despite row 1,
-    // and reading the valid row is fine.
+    // Row 1 contains invalid UTF-8. We can construct the reader but must not read that row.
     let trusted = TrustedStr::try_from(&mark)?;
     assert_eq!(trusted.try_read(0)?, "valid");
 
@@ -940,7 +936,6 @@ fn fixed_string_readers_separate_bytes_checked_and_trusted_utf8() -> TestResult 
         data: &data,
     });
 
-    // Raw readers keep the full record; only `&str` readers trim padding.
     let bytes = FixedBytes::try_from(&mark)?;
     assert_eq!(bytes.try_read(0)?, b"ok\0");
     assert_eq!(bytes.try_read(1)?, b"\xff\0\0");
@@ -958,8 +953,7 @@ fn fixed_string_readers_separate_bytes_checked_and_trusted_utf8() -> TestResult 
     let checked = FixedStr::try_from(&valid_mark)?;
     assert_eq!(checked.try_read(0)?, "ok");
 
-    // Trusted readers never validate: construction succeeds despite row 1,
-    // and reading the valid row is fine.
+    // Row 1 still contains invalid UTF-8 after trimming. Only row 0 is safe to read.
     let trusted = TrustedFixedStr::try_from(&mark)?;
     assert_eq!(trusted.try_read(0)?, "ok");
 

@@ -28,14 +28,6 @@ fn tuple_sample() -> TestResult {
     let buf = std::fs::read(crate::common::fixture("tuple.native"))?;
     let (_, block) = parse_single(&buf)?;
 
-    // 0,"(1, 'a')"
-    // 1,"(3, 'ab')"
-    // 2,"(7, 'ac')"
-    // 3,"(9, 'ad')"
-    // 4,"(11, 'ae')"
-    // 5,"(2, 'af')"
-    // 6,"(3, 'ag')"
-
     let expected_tuples = [
         (1, "a"),
         (3, "ab"),

@@ -30,13 +30,6 @@ fn array_map_sample() -> TestResult {
     let buf = std::fs::read(crate::common::fixture("array_map_sample.native"))?;
     let (_, block) = parse_single(&buf)?;
 
-    // 0,"[{'a': 'apple', 'b': 'banana'}, {'c': 'cherry'}]"
-    // 1,"[{'d': 'date'}, {'e': 'elderberry', 'f': 'fig'}]"
-    // 2,"[{'g': 'grape', 'h': 'honeydew'}]"
-    // 3,[{'i': 'kiwi'}]
-    // 4,[]
-    // 5,"[{'j': 'lemon', 'k': 'mango'}]"
-
     let expected = [
         vec![
             HashMap::from([("a", "apple"), ("b", "banana")]),

@@ -11,7 +11,7 @@ use crate::{Error, mark::Mark, value::Value};
 #[derive(Debug)]
 pub struct Json<'a> {
     pub(crate) paths: Box<[&'a str]>,
-    /// One column per path, same order as `paths`.
+    // paths[i] names columns[i]; typed paths come before dynamic paths.
     pub(crate) columns: Box<[Mark<'a>]>,
     num_typed_paths: usize,
     num_rows: usize,
@@ -153,7 +153,7 @@ impl<'a> Json<'a> {
 #[cfg(feature = "serde1")]
 struct PathTree<'a> {
     nodes: Vec<JsonPathNode<'a>>,
-    // Construction-only metadata; the retained nodes only need traversal links.
+    // We discard these lookup tables after construction; traversal only needs the nodes.
     children: HashMap<(usize, &'a str), usize>,
     last_child: Vec<Option<usize>>,
 }
@@ -190,9 +190,7 @@ impl<'a> PathTree<'a> {
         Ok(())
     }
 
-    // Every new node is assigned `nodes.len()` as its index before any of its own
-    // children can be created, so a child's index always exceeds its parent's — callers
-    // may process `nodes` in reverse to resolve every child before its parent.
+    // We append children after their parents so a reverse scan visits children first.
     fn child(&mut self, parent: usize, key: &'a str) -> usize {
         match self.children.entry((parent, key)) {
             Entry::Occupied(entry) => *entry.get(),

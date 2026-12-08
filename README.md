@@ -34,14 +34,20 @@ does not expose the RowBinary reader, I had to hack it to have some sort of appl
 - `bloch_derive_direct` read with try_read.
 
 ```bash
-# LTO, mimalloc, a mixture of LC strings, arrays, and dates, 100k rows
+# LTO, mimalloc, 100k profiling events: LC metadata + ~16-frame stack arrays, see benches/README.md
 # AMD Ryzen 9 7940HS
 cargo bench --bench refs --features mimalloc
-serde                   time:   [18.406 ms 18.484 ms 18.562 ms]
-bloch                    time:   [7.6797 ms 7.7583 ms 7.8431 ms]
-bloch_derive             time:   [8.1552 ms 8.2321 ms 8.3130 ms]
-bloch_derive_direct      time:   [7.1309 ms 7.1904 ms 7.2531 ms]
+serde                   time:   [37.673 ms 37.774 ms 37.876 ms]
+bloch                   time:   [13.020 ms 13.125 ms 13.253 ms]
+bloch_derive            time:   [10.185 ms 10.260 ms 10.349 ms]
+bloch_derive_direct     time:   [9.9254 ms 10.010 ms 10.112 ms]
 ```
+
+| Benchmark            | Time per 1M rows | Output bytes |
+|----------------------|-----------------:|-------------:|
+| `write/rowbinary`    |        288.47 ms |  726,662,250 |
+| `write/native_lc`    |        837.50 ms |  159,545,336 |
+| `write/native_plain` |        550.42 ms |  530,977,464 |
 
 ## Quick start
 
@@ -86,7 +92,6 @@ use bloch::{BStr, BlocksIterator, parse::block::parse_many, value::Value};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let data = std::fs::read("testdata/example.native")?;
 
-    // Now we know the schema in blocks.
     let mut blocks = parse_many(&data)?;
 
     // Reorder columns so we know what to expect during parsing.
@@ -115,8 +120,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-        // Fat Value TryFrom path for Variant(Array(Int64), Int64, String).
-        // Variant is implicitly nullable; a NULL row is Value::Empty.
+        // ClickHouse permits NULL in every Variant, even without a Nullable wrapper.
         let payload = match payload.get(i)?.expect("valid row index") {
             Value::String(s) => format!("string: {s}"),
             Value::Int64(n) => format!("int: {n}"),
@@ -142,7 +146,7 @@ use bloch::parse::block::parse_many;
 use bloch::reader::{Array, ArrayIter, I64, Map, Str, U32, VariantNullable};
 use bloch::{FromBlock, FromVariant};
 
-// Same order as in Variant(Array(Int64), Int64, String)
+// Match the ClickHouse type order so each discriminator selects the right variant.
 #[derive(FromVariant)]
 enum Payload<'a> {
     Array(ArrayIter<'a, I64<'a>>),
@@ -156,7 +160,7 @@ struct Row<'a> {
     tags: Array<'a, Str<'a>>,
     #[col(name = "attrs")]
     attributes: Map<'a, Str<'a>, Str<'a>>,
-    // Variant is implicitly nullable; `Variant<'a, Payload<'a>>` errors on NULL rows instead.
+    // Use VariantNullable to accept NULL rows.
     payload: VariantNullable<'a, Payload<'a>>,
 }
 
@@ -205,7 +209,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for i in (0..block.num_rows).rev() {
             let id = cols.id.try_read(i)?;
 
-            // Not interested in the payload for this one, so it's never touched
+            // Checking the ID first lets us skip decoding this row's payload.
             if id == 2 {
                 continue;
             }
@@ -217,7 +221,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 None => "null".to_owned(),
             };
 
-            // Same row again because why not
             let tag_count = cols.tags.try_read(i)?.count();
             println!("id={id} tag_count={tag_count} payload={payload}");
         }
@@ -227,9 +230,79 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The standalone examples crate keeps both access styles as executable tests:
+## Writing blocks
 
-- [`crates/bloch-examples/tests/procedural`](crates/bloch-examples/tests/procedural) manual parsing using generic `Value` and TryFrom
+Add `WriteBlock` to a `FromBlock` struct and write the generated `RowItem` values back out as an
+uncompressed `Native` block.
+
+```rust
+use bloch::parse::block::parse_single;
+use bloch::reader::{LcStr, Map};
+use bloch::{BlockWriter, FromBlock, WriteBlock};
+
+#[derive(FromBlock, WriteBlock, Copy, Clone)]
+struct Row<'a> {
+    name: LcStr<'a>,
+    attrs: Map<'a, LcStr<'a>, LcStr<'a>>,
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let data = std::fs::read("testdata/activity_hw.native")?;
+    let (_, block) = parse_single(&data)?;
+
+    // For a runtime parameter such as a FixedString length, use BlockWriter::from_reader.
+    let mut writer = BlockWriter::<RowWriter>::with_capacity(block.num_rows);
+    for row in Row::rows(&block)? {
+        let mut row = row?;
+        row.name = "rewritten";
+        writer.write(row)?;
+    }
+    let mut out = std::io::BufWriter::new(std::fs::File::create("rewritten.native")?);
+    writer.encode(&mut out)?;
+    std::io::Write::flush(&mut out)?;
+    Ok(())
+}
+```
+
+`WriteBlock` generates `RowWriter`, one column writer per field; a field can pick another
+writer with `#[col(writer = ...)]`, e.g. `writer::Lc<writer::Str, GxBuildHasher>` to hash
+`LowCardinality` dictionaries differently.
+
+It also generates `RowRow`, the same columns as plain values, for callers that have no parsed
+block: scalars by value, strings as `&str`, `Nullable` as `Option`, `Array`/`Map` as slices,
+`Variant` as `Option<Enum>`. Rows are `Copy` unless a `Variant` payload owns data. Two schemas
+written side by side form one block through a tuple: `BlockWriter<(LevelWriter, RowWriter)>`
+takes `(LevelRow { .. }, RowRow { .. })`.
+
+```rust
+writer.write(RowRow {
+    name: "name",
+    attrs: &[("k", "v")],
+})?;
+```
+
+Generic reader, iterator, and writer structs declare their required trait bounds on the type.
+Additional capabilities such as default column construction remain conditional on the relevant impl.
+
+`BlockWriter` is parameterized by writer storage, not the borrowed row:
+`BlockWriter<RowWriter>` accepts a fresh `RowItem<'_>` on each `write`. Built-in column writers
+retain no input borrows, so request-owned strings and source Native blocks can be dropped
+after their rows have been written. A writer can live in `Arc<Mutex<BlockWriter<RowWriter>>>`
+across requests and encoded blocks. Generic reader schemas use inferred column-writer types.
+
+`LowCardinality` writers encode each value immediately. Their dictionaries own unique
+string/byte keys; repeated values use borrowed lookups without allocating another key.
+No staging buffer retains input references. Conversion errors are returned by `write`,
+which invalidates the block; `encode` discards a failed block and resets the writer.
+Successful `encode` also resets dictionaries and retains their table and output-buffer capacities.
+`encode_into` consumes the writer instead of resetting it, for a writer that writes one block.
+
+Every reader type except `Value` (JSON/Dynamic) has a writer.
+
+More examples:
+
+- [`crates/bloch-examples/tests/procedural`](crates/bloch-examples/tests/procedural) manual parsing using generic
+  `Value` and TryFrom
 - [`crates/bloch-examples/tests/derive`](crates/bloch-examples/tests/derive) derive macro
 
 ```sh

@@ -29,11 +29,6 @@ select * from uuid_and_dates order by id format Native;
 fn uuid_and_dates() -> TestResult {
     let buf = std::fs::read(crate::common::fixture("uuid_and_dates.native"))?;
     let (_, block) = parse_single(&buf)?;
-    // UUID, Date, Date32, DateTime, DateTime64
-    // 00000000-0000-0000-0000-000000000001,2023-01-01,2023-01-01,2023-01-01 12:00:00,2023-01-01T12:00:00.123Z
-    // 00000000-0000-0000-0000-000000000002,2023-02-01,2023-02-01,2023-02-01 12:00:00,2023-02-01T12:00:00.456Z
-    // 00000000-0000-0000-0000-000000000003,2023-03-01,2023-03-01,2023-03-01 12:00:00,2023-03-01T12:00:00.789Z
-    // 00000000-0000-0000-0000-000000000004,2023-03-01,1969-09-23,2023-03-01 12:00:00,2023-03-01T12:00:00.789Z
 
     let uuid_marker = &block.markers[0];
     let expected_uuids = [

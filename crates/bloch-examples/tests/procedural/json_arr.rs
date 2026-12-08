@@ -30,13 +30,6 @@ fn json_arr() -> TestResult {
     let data = std::fs::read(crate::common::fixture("json_arr.native"))?;
     let (_, block) = parse_single(&data)?;
 
-    // ┌─id─┬─json_arr──────────────────────────────────────────────────────────────────────────────────┐
-    // │  0 │ ['{"key":"value"}','{"array":["1","2","3"]}']                                             │
-    // │  1 │ ['{"nested":{"a":"1","b":"2"}}','{"boolean":true}']                                       │
-    // │  2 │ ['{}','{"date":"2023-01-01"}']                                                            │
-    // │  3 │ ['{"datetime":"2023-01-01T12:00:00Z"}','{"uuid":"c995b14b-ff14-4f4f-8d25-8eb934785e90"}'] │
-    // └────┴───────────────────────────────────────────────────────────────────────────────────────────┘
-
     let json_arr_marker = &block.markers[1];
     assert_eq!(block.num_rows, 4, "Expected 4 rows in json_arr");
 

@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Per-row hardware counters for the derive read path.
 
-Runs the fixed-work driver (`benches/rows.rs`) under `perf stat` pinned to one core and
-prints cycles, instructions, IPC, branches and mispredicts per row. Extra binaries (e.g. a
-copy of an earlier build) are interleaved with the current one for A/B runs:
+Pin the row benchmark to one core and report hardware counts per row, plus instructions
+per cycle. Pass extra binaries to interleave their measurements with the current build:
 
     scripts/perf_rows.py
     scripts/perf_rows.py --runs 5 --bin /tmp/rows-before

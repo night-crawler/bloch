@@ -121,7 +121,7 @@ impl<'a> TryRead<'a> for Usize<'a> {
                 Mark::UInt16(v) => Ok(v.as_slice().get_unchecked(idx).get() as usize),
                 Mark::UInt32(v) => Ok(v.as_slice().get_unchecked(idx).get() as usize),
                 Mark::UInt64(v) => Ok(usize::try_from(v.as_slice().get_unchecked(idx).get())?),
-                // Construction accepted only the four variants above.
+                // SAFETY: `Usize::try_from` accepts only these four unsigned types.
                 _ => std::hint::unreachable_unchecked(),
             }
         }
@@ -144,7 +144,8 @@ impl<'a> TryFrom<&'a Mark<'a>> for Usize<'a> {
     }
 }
 
-/// `Nothing` is the type of `[]` and `NULL`, seen as `Array(Nothing)` and `Nullable(Nothing)`.
+/// Reads `Nothing` as `()`. ClickHouse infers `Array(Nothing)` for `[]` and
+/// `Nullable(Nothing)` for `NULL`.
 #[derive(Clone, Copy)]
 pub struct Nothing(pub usize);
 
@@ -320,7 +321,7 @@ impl<'a> Enum16<'a> {
 
 #[derive(Clone, Copy)]
 pub struct DateTime<'a> {
-    mark: &'a DateTimeMark<'a>,
+    pub(crate) mark: &'a DateTimeMark<'a>,
     // Cached only when offset is stable and doesn't mess with DST stuff.
     cached_offset: Option<chrono_tz::TzOffset>,
 }
@@ -371,7 +372,7 @@ impl DateTime<'_> {
 
 #[derive(Clone, Copy)]
 pub struct DateTime64<'a> {
-    mark: &'a DateTime64Mark<'a>,
+    pub(crate) mark: &'a DateTime64Mark<'a>,
     // Cached only when offset is stable and doesn't mess with DST stuff.
     cached_offset: Option<chrono_tz::TzOffset>,
 }
@@ -564,8 +565,6 @@ impl<'a> TryRead<'a> for Value<'a> {
     }
 
     unsafe fn try_read_unchecked(&self, idx: usize) -> crate::Result<Self::Item> {
-        // `Mark::get` dispatches on the runtime type and bounds-checks on its own; there is no
-        // unchecked form.
         let Some(value) = self.0.get(idx)? else {
             cold_path();
             return Err(Error::IndexOutOfBounds(idx, self.0.as_str()));

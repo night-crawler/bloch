@@ -33,19 +33,8 @@ select * from variant_sample order by id format Native;
 fn variant() -> TestResult {
     let buf = std::fs::read(crate::common::fixture("variant.native"))?;
     let (_, block) = parse_single(&buf)?;
-    // Variant(Array(Int64), Int64, String)
-    //    ┌─id─┬─var─────┐
-    // 1. │  0 │ 1       │
-    // 2. │  1 │ a       │
-    // 3. │  2 │ [1,2,3] │
-    // 4. │  3 │ 2       │
-    // 5. │  4 │ b       │
-    // 6. │  5 │ [4,5,6] │
-    // 7. │  6 │ 3       │
-    //    └────┴─────────┘
 
     let variant_marker = &block.markers[1];
-    // `Value` has no `PartialEq`; compare through the converted Rust value instead.
 
     let expected_str_repr = ["1", "a", "1, 2, 3", "2", "b", "4, 5, 6", "3"];
 

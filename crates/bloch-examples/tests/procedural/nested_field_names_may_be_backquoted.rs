@@ -1,5 +1,3 @@
-//! Type names as ClickHouse emits them in `Native` block headers.
-
 use bloch::parse::block::parse_single;
 use bloch::value::NestedIterator;
 use testresult::TestResult;

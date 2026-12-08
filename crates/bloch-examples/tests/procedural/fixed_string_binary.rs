@@ -27,11 +27,6 @@ fn fixed_string_binary() -> TestResult {
     let data = std::fs::read(crate::common::fixture("fixed_string_binary.native"))?;
     let (_, block) = parse_single(&data)?;
 
-    // 0,\x01\0\0\0
-    // 1,\0\0\0\0
-    // 2,\xde\xad\xbe\xef
-    // 3,ab\0\0
-
     let expected: [&[u8]; 4] = [
         b"\x01\x00\x00\x00",
         b"\x00\x00\x00\x00",

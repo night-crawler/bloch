@@ -45,10 +45,10 @@ pub struct JsonValue<'a> {
     row: usize,
 }
 
-/// How JSON path segments are exposed as object keys during serde deserialization.
+/// Controls how Serde presents JSON path segments as object keys.
 ///
-/// Native data does not carry `json_type_escape_dots_in_keys`. Select the mode that
-/// matches the producer's setting; literal `%2E` and an escaped dot are indistinguishable.
+/// Native data does not carry `json_type_escape_dots_in_keys`. Match the producer's
+/// setting: the bytes `%2E` alone cannot distinguish a literal `%2E` from an escaped dot.
 #[cfg(feature = "serde1")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum JsonKeyMode {
@@ -60,16 +60,16 @@ pub enum JsonKeyMode {
     Preserve,
 }
 
-/// Options shared by a JSON deserialization and all of its nested values.
+/// Options for deserializing a JSON value, including any nested JSON objects.
 #[cfg(feature = "serde1")]
 #[derive(Clone, Debug, Default)]
 pub struct DeserializeConfig {
-    /// How JSON path segments are exposed as object keys. Defaults to decoding.
+    /// Selects the spelling of JSON object keys. Defaults to [`JsonKeyMode::Decode`].
     pub key_mode: JsonKeyMode,
 }
 
 impl<'a> JsonValue<'a> {
-    /// Iterate raw, flattened Native paths, without decoding escaped dots.
+    /// Iterates the raw, flattened Native paths without decoding escaped dots.
     pub const fn paths(self) -> JsonIterator<'a> {
         JsonIterator {
             mark: self.mark,
@@ -78,9 +78,8 @@ impl<'a> JsonValue<'a> {
         }
     }
 
-    /// Deserialize with [`DeserializeConfig::default`], including nested JSON values.
-    ///
-    /// Use [`Self::deserialize_with_config`] to override the defaults.
+    /// Deserializes this row with [`DeserializeConfig::default`]. See
+    /// [`Self::deserialize_with_config`] for key handling and other value conversions.
     #[cfg(feature = "serde1")]
     pub fn deserialize<T>(self) -> Result<T, JsonDeserializeError>
     where
@@ -89,10 +88,11 @@ impl<'a> JsonValue<'a> {
         self.deserialize_with_config(&DeserializeConfig::default())
     }
 
-    /// Deserialize with a shared configuration, applied recursively to JSON objects.
+    /// Deserializes this row and its nested JSON objects with the same configuration.
     ///
-    /// Ordinary string values, map keys, and named-tuple fields are not decoded.
-    /// Both modes support borrowed keys. Decoded keys are cached in the parsed block.
+    /// Key decoding leaves string values, map keys and named-tuple fields unchanged.
+    /// Both key modes let the result borrow keys from the parsed block.
+    /// The deserializer presents 256-bit numbers as decimal strings to preserve their precision.
     #[cfg(feature = "serde1")]
     pub fn deserialize_with_config<T>(
         self,
@@ -269,8 +269,6 @@ enum NodeState {
     Conflict,
 }
 
-// Resolves row-dependent presence once, bottom-up, so the entire serde walk shares it
-// instead of every ancestor rescanning each subtree from scratch.
 #[cfg(feature = "serde1")]
 fn build_node_states(
     mark: &mark::Json<'_>,
@@ -279,8 +277,8 @@ fn build_node_states(
 ) -> Result<Box<[NodeState]>, JsonDeserializeError> {
     let mut states = vec![NodeState::Absent; mark.node_count()].into_boxed_slice();
 
-    // Node indices increase from parent to child (established in `PathTree::child`),
-    // so this single reverse pass resolves every child before its parent needs it.
+    // `PathTree` adds parents before children. We walk backward so each parent
+    // can use its children's states without rescanning their subtrees.
     for node in (0..states.len()).rev() {
         let leaf = if let Some(path) = mark.node_leaf(node)
             && let Some(column) = mark.columns.get(path)
@@ -485,9 +483,8 @@ impl<'de> MapAccess<'de> for PathMapAccess<'de, '_> {
     }
 }
 
-// ClickHouse FORMAT JSON emits 256-bit values as unquoted JSON numbers. Serde's numeric model
-// stops at 128 bits, so preserve their exact decimal representation as strings instead of
-// forcing every consumer to enable serde_json's `arbitrary_precision` feature.
+// Serde has no 256-bit numeric visitor. We format decimal text so a visitor can
+// recover the exact value without depending on serde_json's arbitrary-precision mode.
 #[cfg(feature = "serde1")]
 struct WideNumber {
     bytes: [u8; 80],
@@ -1609,6 +1606,7 @@ mod serde_tests {
                 }),
                 mark::Mark::DateTime(mark::DateTime {
                     tz: chrono_tz::UTC,
+                    explicit_tz: false,
                     data: ByteView::<DateTime32Data>::try_from(datetime_bytes.as_slice())?,
                 }),
             ],
@@ -1847,9 +1845,8 @@ mod serde_tests {
         Ok(())
     }
 
-    // ClickHouse keeps a typed path present even when its value is NULL (only dynamic-path
-    // NULLs mean "absent"), so `Nullable(T)` typed paths must land in `Option<T>` as `None`
-    // instead of failing on the unit value.
+    // ClickHouse keeps a typed path present when its value is NULL. Only a
+    // dynamic path treats NULL as a missing key.
     #[test]
     fn deserializes_typed_nullable_path_into_option() -> TestResult {
         const _SQL: &str = r#"
@@ -1911,9 +1908,8 @@ select * from json_typed_nullable order by id format Native;
         Ok(())
     }
 
-    // ClickHouse 26.8: `SELECT ...::JSON(v Variant(Int64, String), n Nullable(String))` prints
-    // `{"n":null,"v":null}` for both `{"v": null}` and `{}`: a typed `Variant` path is present as
-    // NULL exactly like a typed `Nullable` path, and must not be dropped as a missing key.
+    // ClickHouse 26.8 returns {"n":null,"v":null} for both {} and {"v":null}
+    // with the schema below. Neither typed path disappears from the object.
     #[test]
     fn typed_variant_path_null_is_present() -> TestResult {
         const _SQL: &str = r#"

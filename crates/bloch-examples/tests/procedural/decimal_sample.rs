@@ -27,10 +27,6 @@ fn decimal_sample() -> TestResult {
     let buf = std::fs::read(crate::common::fixture("decimal_sample.native"))?;
     let (_, block) = parse_single(&buf)?;
 
-    // 0,1.234,1.234567,1.234567890123,1.234567890123456556104338
-    // 1,2.345,2.345678,2.345678901234,2.345678901234567875661641
-    // 2,3.456,3.456789,3.456789012345,3.456789012345678555325440
-
     let expected_d32 = [
         rust_decimal::Decimal::new(1234, 3),
         rust_decimal::Decimal::new(2345, 3),

@@ -3,8 +3,7 @@ use bloch::value::MapIterator;
 use testresult::TestResult;
 
 const _SQL: &str = r#"
--- Every array in `t` and every map in `m` is empty; a column length derived from the array
--- elements or the map entries would be 0 instead of 2.
+-- Two rows but no array elements or map entries: element counts cannot give the row count.
 select
     ([]::Array(UInt8), toUInt8(number))             as t,
     map()::Map(String, UInt8)                       as m,
@@ -12,8 +11,6 @@ select
 from numbers(2) format Native;
 "#;
 
-/// `Mark::get(row)` is `None` once `row` reaches the column length, for Tuple, Map, and named
-/// Tuple columns alike.
 #[test]
 fn tuple_and_map_rows_are_bounded_by_column_length() -> TestResult {
     let data = std::fs::read(crate::common::fixture(
@@ -21,12 +18,6 @@ fn tuple_and_map_rows_are_bounded_by_column_length() -> TestResult {
     ))?;
     let (_, block) = parse_single(&data)?;
 
-    // t Tuple(Array(UInt8), UInt8)    m Map(String, UInt8)    nt Tuple(a UInt8, b String)
-    // ([],0)                          {}                      (0,'')
-    // ([],1)                          {}                      (1,'')
-    //
-    // Every array in `t` and every map in `m` is empty, so a length derived from the array
-    // elements or the map entries would be 0 instead of 2.
     assert_eq!(block.num_rows, 2);
 
     for name in ["t", "m", "nt"] {

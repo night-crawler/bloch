@@ -27,10 +27,6 @@ fn ip_sample() -> TestResult {
     let buf = std::fs::read(crate::common::fixture("ip_sample.native"))?;
     let (_, block) = parse_single(&buf)?;
 
-    // 0,100.64.0.2,2001:db8:0:0:0:ff00:42:8329
-    // 1,127.0.0.1,0:0:0:0:0:0:0:1
-    // 2,10.10.10.10,2001:db8:85a3:0:0:8a2e:370:7334
-
     let ipv4_marker = &block.markers[1];
     let expected_ipv4 = [
         std::net::Ipv4Addr::new(100, 64, 0, 2),

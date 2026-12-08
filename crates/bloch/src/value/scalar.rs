@@ -724,11 +724,6 @@ mod tests {
 
     #[test]
     fn datetime_slice_iterators_match_naive_resolution_for_every_utc_alias() -> TestResult {
-        // Exhaustively checks every alias in `conv::UTC_ALIASES` (the single source of
-        // truth `utc_alias_offset` also reads): the cached-offset path must match the
-        // uncached `with_timezone` ground truth bit-for-bit across the full DateTime32
-        // range plus a negative DateTime64 tick, proving the construction-time cache is
-        // never stale.
         let seconds: [u32; 3] = [0, 1_700_000_000, u32::MAX];
         let ticks: [i64; 4] = [-1_700_000_000_123, -1, 0, 1_700_000_000_123];
 

@@ -14,7 +14,7 @@ select
 from numbers(3) format Native;
 "#;
 
-/// A type for `Array(Nothing)` (CH: `[]`)
+// Match the inner [] in [[]] without assuming a concrete element type like UInt8.
 struct EmptyRow;
 
 impl TryFrom<Value<'_>> for EmptyRow {
@@ -33,11 +33,6 @@ fn nothing() -> TestResult {
     let data = std::fs::read(crate::common::fixture("nothing.native"))?;
     let (_, block) = parse_single(&data)?;
 
-    //    ┌─id─┬─arr─┬─n────┬─arr_n──┬─arr_arr─┐
-    // 1. │  0 │ []  │ ᴺᵁᴸᴸ │ [NULL] │ [[]]    │
-    // 2. │  1 │ []  │ ᴺᵁᴸᴸ │ [NULL] │ [[]]    │
-    // 3. │  2 │ []  │ ᴺᵁᴸᴸ │ [NULL] │ [[]]    │
-    //    └────┴─────┴──────┴────────┴─────────┘
     assert_eq!(block.num_rows, 3);
     let [_, arr, n, arr_n, arr_arr] = &*block.markers else {
         panic!("unexpected columns {:?}", block.col_names);

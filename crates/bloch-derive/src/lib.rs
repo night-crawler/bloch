@@ -6,7 +6,8 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned as _;
 use syn::token::Comma;
 use syn::{
-    Data, DeriveInput, Expr, Field, Fields, Lifetime, Meta, Variant, parse_macro_input, parse_quote,
+    Attribute, Data, DeriveInput, Expr, Field, Fields, Ident, Lifetime, Variant, parse::Parse,
+    parse_macro_input, parse_quote,
 };
 
 struct ColSpec {
@@ -14,25 +15,27 @@ struct ColSpec {
     ty: syn::Type,
     vis: syn::Visibility,
     index: usize,
-    /// Expression evaluating to `&str`: the `#[col(name = ...)]` value, or a
-    /// string literal of the field identifier.
     name: TokenStream2,
+    writer: Option<syn::Type>,
 }
 
-/// Derives `bloch::reader::FromBlock` for a named struct of column readers.
+/// Reads a block or tuple as a struct of named column readers.
 ///
-/// The reader struct must implement `Copy` and `Clone`, usually via
-/// `#[derive(FromBlock, Copy, Clone)]`. This macro does not implement either
-/// trait, so manual implementations can avoid unnecessary generic bounds.
+/// For a struct `Foo` with one lifetime parameter, the derive implements
+/// `bloch::reader::FromBlock` and `TryRead`, and generates `FooItem` with one
+/// value per field. Implement `Copy` and `Clone` on the reader, usually with
+/// `#[derive(FromBlock, Copy, Clone)]`. Manual implementations can avoid
+/// requiring a generic payload to implement `Copy`.
 ///
-/// Fields look up their identifier, or the `#[col(name = ...)]` override, in
-/// the source. Each field independently selects the first matching column,
-/// including in named tuples; repeated names do not consume successive occurrences.
-/// Unnamed tuples are read positionally, in field declaration order.
+/// In a block or named tuple, each field selects the first column with the same
+/// name. Override the name with `#[col(name = expr)]`, where `expr` yields a `&str`.
+/// Two fields that request the same name read the same column. In an unnamed tuple,
+/// fields match by position and the tuple must have exactly as many elements as the struct.
 ///
 /// # Example
 ///
-/// ```ignore
+/// ```
+/// # use renamed_bloch as bloch;
 /// use bloch::reader::{Array, I64, Map, Str};
 /// use bloch::{FromBlock, ParsedBlock};
 ///
@@ -46,17 +49,17 @@ struct ColSpec {
 ///     maps: Array<'a, Map<'a, Str<'a>, Str<'a>>>,
 /// }
 ///
-/// fn read(block: &ParsedBlock<'_>) -> bloch::Result<()> {
-///     let mut total_pairs = 0;
-///     for (row_index, row) in MapRow::rows(block)?.enumerate() {
+/// fn pair_count<'a>(block: &'a ParsedBlock<'a>, id: i64) -> bloch::Result<usize> {
+///     let mut count = 0;
+///     for row in MapRow::rows(block)? {
 ///         let row = row?;
-///         assert_eq!(row.id, i64::try_from(row_index)?);
-///         for map in row.maps {
-///             total_pairs += map?.count();
+///         if row.id == id {
+///             for map in row.maps {
+///                 count += map?.count();
+///             }
 ///         }
 ///     }
-///     assert!(total_pairs > 0);
-///     Ok(())
+///     Ok(count)
 /// }
 /// ```
 #[proc_macro_derive(FromBlock, attributes(col))]
@@ -68,15 +71,64 @@ pub fn derive_from_block(input: TokenStream) -> TokenStream {
         .into()
 }
 
+/// Writes rows for a struct of named column readers. Use alongside `FromBlock`.
+///
+/// For a reader `Foo`, the derive generates `FooWriter` with one column writer
+/// per field. It accepts both `FooItem` from the reader and `FooRow`, which
+/// takes `bloch::writer::ValueWriter` values directly. For example, an array
+/// reader yields an iterator; callers constructing a `FooRow` can pass a slice.
+/// `FooRow` implements `Copy` if all its field values do.
+///
+/// ```
+/// # use renamed_bloch as bloch;
+/// use bloch::reader::{Array, I64, Str};
+/// use bloch::{BlockWriter, FromBlock, WriteBlock};
+///
+/// #[derive(FromBlock, WriteBlock, Copy, Clone)]
+/// struct Foo<'a> {
+///     id: I64<'a>,
+///     tags: Array<'a, Str<'a>>,
+/// }
+///
+/// let mut writer = BlockWriter::<FooWriter>::new();
+/// writer.write(FooRow { id: 2, tags: &["a", "b"] })?;
+/// let mut block = Vec::new();
+/// writer.encode(&mut block)?;
+/// # Ok::<(), bloch::Error>(())
+/// ```
+///
+/// Each field uses its reader's `bloch::writer::DefaultWriter::Writer` unless
+/// `#[col(writer = ...)]` selects another `bloch::writer::FromReader` for that reader.
+/// `FooWriter` is generic over its column writers, so successive rows can borrow
+/// inputs with different lifetimes. Schemas with only a lifetime parameter supply
+/// default column writer types; other schemas use type inference
+/// or explicit arguments. `FooWriter` implements `Default` if every column writer
+/// does. For a runtime parameter such as a `FixedString` length, use
+/// `BlockWriter::from_reader` to copy the reader's settings.
+#[proc_macro_derive(WriteBlock, attributes(col))]
+pub fn derive_write_block(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+
+    derive_write_block_inner(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
 /// Derives `bloch::reader::FromVariant` for an enum representing one ClickHouse `Variant` value.
+///
+/// Give each variant one unnamed payload and declare the variants in the column's
+/// discriminator order. The derive uses the payload's `bloch::reader::Readable`
+/// reader unless `#[col(reader = ...)]` specifies one. The derive supports
+/// enums with no generic parameters or a single lifetime parameter.
 ///
 /// # Example
 ///
-/// ```ignore
+/// ```
+/// # use renamed_bloch as bloch;
 /// use bloch::reader::{Array, ArrayIter, I64, TryRead as _, Variant};
 /// use bloch::FromVariant;
 ///
-/// // This order matches Variant(Array(Int64), Int64, String).
+/// // ClickHouse assigns the first discriminator to Array(Int64) in this column.
 /// #[derive(FromVariant)]
 /// enum Value<'a> {
 ///     #[col(reader = Array<'a, I64<'a>>)]
@@ -85,11 +137,14 @@ pub fn derive_from_block(input: TokenStream) -> TokenStream {
 ///     String(&'a str),
 /// }
 ///
-/// let reader: Variant<Value<'_>> = Variant::try_from(mark)?;
-/// match reader.try_read(row_index)? {
-///     Value::Array(values) => println!("{:?}", values.try_collect_vec()?),
-///     Value::Integer(value) => println!("{value}"),
-///     Value::String(value) => println!("{value}"),
+/// fn print_row<'a>(mark: &'a bloch::mark::Mark<'a>, row_index: usize) -> bloch::Result<()> {
+///     let reader = Variant::<Value<'_>>::try_from(mark)?;
+///     match reader.try_read(row_index)? {
+///         Value::Array(values) => println!("{:?}", values.try_collect_vec()?),
+///         Value::Integer(value) => println!("{value}"),
+///         Value::String(value) => println!("{value}"),
+///     }
+///     Ok(())
 /// }
 /// ```
 #[proc_macro_derive(FromVariant, attributes(col))]
@@ -101,11 +156,26 @@ pub fn derive_from_variant(input: TokenStream) -> TokenStream {
         .into()
 }
 
+/// Writes a `FromVariant` enum into `Variant` and `VariantNullable` columns.
+///
+/// Each payload's reader must implement `bloch::writer::DefaultWriter`. The derive
+/// writes the enum variant's zero-based position as its discriminator, so declare
+/// variants in ClickHouse type-name order. For a named type such as `Geometry`,
+/// set `#[col(type_name = "Geometry")]` on the enum and use the order of that type.
+#[proc_macro_derive(IntoVariant, attributes(col))]
+pub fn derive_into_variant(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+
+    derive_into_variant_inner(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
 fn bloch_path() -> Result<TokenStream2, syn::Error> {
     match crate_name("bloch")
         .map_err(|error| syn::Error::new(proc_macro2::Span::call_site(), error))?
     {
-        // `crate` would name the integration-test/example target, not the library.
+        // We use the library name because `crate` can refer to an integration test or example.
         FoundCrate::Itself => Ok(quote! { ::bloch }),
         FoundCrate::Name(name) => {
             let ident = format_ident!("{}", name);
@@ -131,7 +201,6 @@ fn derive_from_block_inner(input: &DeriveInput) -> Result<TokenStream2, syn::Err
 
     let (impl_generics, ty_generics, _) = input.generics.split_for_impl();
 
-    // Every field type must be a reader for the item struct's `::Item` projections.
     let mut read_generics = input.generics.clone();
     for ColSpec { ty, .. } in &specs {
         read_generics
@@ -141,7 +210,7 @@ fn derive_from_block_inner(input: &DeriveInput) -> Result<TokenStream2, syn::Err
     }
     let (_, _, item_where) = read_generics.split_for_impl();
 
-    // Bound the reader itself so manual Copy impls can choose their own generic bounds.
+    // A reader can implement Copy even when it yields owned values.
     let mut reader_generics = read_generics.clone();
     reader_generics
         .make_where_clause()
@@ -149,8 +218,6 @@ fn derive_from_block_inner(input: &DeriveInput) -> Result<TokenStream2, syn::Err
         .push(parse_quote! { #ident #ty_generics: ::core::marker::Copy });
     let (_, _, read_where) = reader_generics.split_for_impl();
 
-    // Constructing from marks additionally needs `TryFrom<&Mark>` per field,
-    // with its error convertible for `?`.
     let mut mark_generics = reader_generics.clone();
     for ColSpec { ty, .. } in &specs {
         let predicates = &mut mark_generics.make_where_clause().predicates;
@@ -216,6 +283,7 @@ fn derive_from_block_inner(input: &DeriveInput) -> Result<TokenStream2, syn::Err
         .collect::<Vec<_>>();
 
     Ok(quote! {
+        #[doc = ::core::concat!("One row from `", ::core::stringify!(#ident), "`, with the item type of each column reader.")]
         #vis struct #item_ident #impl_generics #item_where {
             #(#item_fields,)*
         }
@@ -234,8 +302,6 @@ fn derive_from_block_inner(input: &DeriveInput) -> Result<TokenStream2, syn::Err
 
             #[inline(always)]
             fn len(&self) -> usize {
-                // The shortest column: `try_read_unchecked(idx)` is sound for every field only
-                // when `idx` is below all of their lengths.
                 let len = #bloch::parse::consts::MAX_NUM_ROWS;
                 #( let len = ::core::cmp::min(len, #field_lens); )*
                 len
@@ -243,7 +309,7 @@ fn derive_from_block_inner(input: &DeriveInput) -> Result<TokenStream2, syn::Err
 
             #[inline(always)]
             unsafe fn try_read_unchecked(&self, idx: usize) -> #bloch::Result<Self::Item> {
-                // SAFETY: `idx < len()`, and `len()` is the minimum over the columns.
+                // SAFETY: the caller guarantees idx < len(), and len() never exceeds any field's length.
                 unsafe { ::core::result::Result::Ok(#item_ident { #(#read_fields_unchecked,)* }) }
             }
         }
@@ -283,51 +349,334 @@ fn derive_from_block_inner(input: &DeriveInput) -> Result<TokenStream2, syn::Err
     })
 }
 
-fn derive_from_variant_inner(input: &DeriveInput) -> Result<TokenStream2, syn::Error> {
+// We resolve column writers at 'static so they don't borrow the source block.
+// A reader type can mention both 'a and a; only the lifetime should change.
+fn static_writer_type(tokens: TokenStream2, lifetime: &Lifetime) -> TokenStream2 {
+    let mut lifetime_start = false;
+    tokens
+        .into_iter()
+        .map(|token| {
+            let token = match token {
+                proc_macro2::TokenTree::Group(group) => {
+                    let mut replacement = proc_macro2::Group::new(
+                        group.delimiter(),
+                        static_writer_type(group.stream(), lifetime),
+                    );
+                    replacement.set_span(group.span());
+                    proc_macro2::TokenTree::Group(replacement)
+                }
+                proc_macro2::TokenTree::Ident(ident)
+                    if lifetime_start && ident == lifetime.ident =>
+                {
+                    proc_macro2::TokenTree::Ident(Ident::new("static", ident.span()))
+                }
+                token => token,
+            };
+            lifetime_start =
+                matches!(&token, proc_macro2::TokenTree::Punct(punct) if punct.as_char() == '\'');
+            token
+        })
+        .collect()
+}
+
+fn derive_write_block_inner(input: &DeriveInput) -> Result<TokenStream2, syn::Error> {
     let bloch = bloch_path()?;
+    let fields = extract_fields(input)?;
+    let lt = extract_lifetime(input)?;
+    let specs = fields
+        .iter()
+        .enumerate()
+        .map(|(index, field)| parse_field(field, index))
+        .collect::<Result<Vec<_>, _>>()?;
+    let ident = &input.ident;
+    let vis = &input.vis;
+    let item_ident = format_ident!("{}Item", ident);
+    let writer_ident = format_ident!("{}Writer", ident);
+    let num_fields = specs.len();
+
+    let writer_tys: Vec<TokenStream2> = specs
+        .iter()
+        .map(|ColSpec { ty, writer, .. }| match writer {
+            Some(writer) => writer.to_token_stream(),
+            None => quote! { <#ty as #bloch::writer::DefaultWriter<#lt>>::Writer },
+        })
+        .collect();
+    let mut generics = input.generics.clone();
+    for (ColSpec { ty, writer, .. }, writer_ty) in specs.iter().zip(&writer_tys) {
+        let predicates = &mut generics.make_where_clause().predicates;
+        predicates.push(parse_quote! { #ty: #bloch::reader::TryRead<#lt> });
+        predicates.push(match writer {
+            Some(_) => parse_quote! { #writer_ty: #bloch::writer::FromReader<#lt, #ty> },
+            None => parse_quote! { #ty: #bloch::writer::DefaultWriter<#lt> },
+        });
+    }
+    let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+
+    // We parameterize the writer by its columns so different source lifetimes can share it.
+    let has_writer_defaults = input
+        .generics
+        .params
+        .iter()
+        .all(|param| matches!(param, syn::GenericParam::Lifetime(_)));
+    let column_params = (0..num_fields)
+        .map(|index| format_ident!("__BlochColumn{index}"))
+        .collect::<Vec<_>>();
+    let mut writer_generics = syn::Generics::default();
+    for (param, writer_ty) in column_params.iter().zip(&writer_tys) {
+        let mut type_param: syn::TypeParam = parse_quote! { #param: #bloch::writer::ColumnWriter };
+        if has_writer_defaults {
+            type_param.eq_token = Some(Default::default());
+            type_param.default = Some(syn::parse2(static_writer_type(writer_ty.clone(), lt))?);
+        }
+        writer_generics.params.push(type_param.into());
+    }
+    let (writer_impl_generics, writer_ty_generics, writer_where) = writer_generics.split_for_impl();
+    let resolved_writer = if writer_tys.is_empty() {
+        quote! { #writer_ident }
+    } else {
+        quote! { #writer_ident<#(#writer_tys),*> }
+    };
+
+    let mut default_generics = writer_generics.clone();
+    for param in &column_params {
+        default_generics
+            .make_where_clause()
+            .predicates
+            .push(parse_quote! { #param: ::core::default::Default });
+    }
+    let (default_impl_generics, _, default_where) = default_generics.split_for_impl();
+
+    let writer_fields = specs
+        .iter()
+        .zip(&column_params)
+        .map(|(ColSpec { ident, vis, .. }, param)| quote! { #vis #ident: #param });
+    let writer_defaults = specs.iter().map(|ColSpec { ident, .. }| {
+        quote! { #ident: ::core::default::Default::default() }
+    });
+    let writer_inits = specs
+        .iter()
+        .map(|ColSpec { ident, ty, .. }| {
+            quote! { #ident: #bloch::writer::FromReader::<#lt, #ty>::from_reader(&reader.#ident) }
+        })
+        .collect::<Vec<_>>();
+    let write_fields = specs.iter().map(|ColSpec { ident, ty, .. }| {
+        quote! {
+            #bloch::writer::FromReader::<#lt, #ty>::write_item(&mut writer.#ident, self.#ident)?;
+        }
+    });
+
+    // A conditional Copy impl lets rows hold variant payloads that own data.
+    let row_ident = format_ident!("{}Row", ident);
+    let mut row_generics = generics.clone();
+    for writer_ty in &writer_tys {
+        row_generics
+            .make_where_clause()
+            .predicates
+            .push(parse_quote! { #writer_ty: #bloch::writer::ValueWriter });
+    }
+    let (_, _, row_where) = row_generics.split_for_impl();
+    let row_value_tys = writer_tys
+        .iter()
+        .map(|writer_ty| quote! { <#writer_ty as #bloch::writer::ValueWriter>::Value<#lt> })
+        .collect::<Vec<_>>();
+    let mut copy_generics = row_generics.clone();
+    for value_ty in &row_value_tys {
+        copy_generics
+            .make_where_clause()
+            .predicates
+            .push(parse_quote! { #value_ty: ::core::marker::Copy });
+    }
+    let (_, _, copy_where) = copy_generics.split_for_impl();
+    let row_fields = specs
+        .iter()
+        .zip(&row_value_tys)
+        .map(|(ColSpec { ident, vis, .. }, value_ty)| quote! { #vis #ident: #value_ty });
+    let write_row_fields = specs.iter().map(|ColSpec { ident, .. }| {
+        quote! { #bloch::writer::ValueWriter::write(&mut writer.#ident, self.#ident)?; }
+    });
+    let encode_fields = specs.iter().map(|ColSpec { ident, name, .. }| {
+        quote! { #bloch::writer::encode_column(#name, &self.#ident, rows, out)?; }
+    });
+    let reserve_fields = specs.iter().map(|ColSpec { ident, .. }| {
+        quote! { #bloch::writer::ColumnWriter::reserve(&mut self.#ident, rows); }
+    });
+    let clear_fields = specs.iter().map(|ColSpec { ident, .. }| {
+        quote! { #bloch::writer::ColumnWriter::clear(&mut self.#ident); }
+    });
+    let data_len_fields = specs.iter().map(|ColSpec { ident, .. }| {
+        quote! { + #bloch::writer::ColumnWriter::data_len(&self.#ident) }
+    });
+    let header_len_fields = specs.iter().map(|ColSpec { ident, name, .. }| {
+        quote! { + #bloch::writer::column_header_len(#name, &self.#ident, rows) }
+    });
+    let flush_fields = specs.iter().map(|ColSpec { ident, .. }| {
+        quote! { #bloch::writer::ColumnWriter::flush(&mut self.#ident)?; }
+    });
+
+    Ok(quote! {
+        #[doc = ::core::concat!("Buffers the columns of `", ::core::stringify!(#ident), "` for encoding in field order.")]
+        #vis struct #writer_ident #writer_generics {
+            #(#writer_fields,)*
+        }
+
+        #[automatically_derived]
+        impl #default_impl_generics ::core::default::Default
+            for #writer_ident #writer_ty_generics #default_where
+        {
+            fn default() -> Self {
+                Self { #(#writer_defaults,)* }
+            }
+        }
+
+        #[automatically_derived]
+        impl #writer_impl_generics #bloch::writer::RowWriter
+            for #writer_ident #writer_ty_generics #writer_where
+        {
+            const NUM_COLUMNS: usize = #num_fields;
+
+            fn reserve(&mut self, rows: usize) {
+                #(#reserve_fields)*
+            }
+
+            fn clear(&mut self) {
+                #(#clear_fields)*
+            }
+
+            #[inline(always)]
+            fn data_len(&self) -> usize {
+                0 #(#data_len_fields)*
+            }
+
+            fn header_len(&self, rows: usize) -> usize {
+                0 #(#header_len_fields)*
+            }
+
+            fn flush(&mut self) -> #bloch::Result<()> {
+                #(#flush_fields)*
+                ::core::result::Result::Ok(())
+            }
+
+            fn encode(
+                &self,
+                rows: usize,
+                out: &mut dyn ::std::io::Write,
+            ) -> ::std::io::Result<()> {
+                #(#encode_fields)*
+                ::std::io::Result::Ok(())
+            }
+        }
+
+        #[automatically_derived]
+        impl #impl_generics #bloch::writer::Row for #item_ident #ty_generics #where_clause {
+            type Reader = #ident #ty_generics;
+            type Writer = #resolved_writer;
+
+            fn writer(reader: &Self::Reader) -> Self::Writer {
+                #writer_ident { #(#writer_inits,)* }
+            }
+
+            #[inline]
+            fn write(self, writer: &mut Self::Writer) -> #bloch::Result<()> {
+                #(#write_fields)*
+                ::core::result::Result::Ok(())
+            }
+        }
+
+        #[doc = ::core::concat!("Accepts one row of `", ::core::stringify!(#ident), "` values without a source reader.")]
+        #vis struct #row_ident #impl_generics #row_where {
+            #(#row_fields,)*
+        }
+
+        #[automatically_derived]
+        impl #impl_generics ::core::clone::Clone for #row_ident #ty_generics #copy_where {
+            fn clone(&self) -> Self {
+                *self
+            }
+        }
+
+        #[automatically_derived]
+        impl #impl_generics ::core::marker::Copy for #row_ident #ty_generics #copy_where {}
+
+        #[automatically_derived]
+        impl #impl_generics #bloch::writer::Row for #row_ident #ty_generics #row_where {
+            type Reader = #ident #ty_generics;
+            type Writer = #resolved_writer;
+
+            fn writer(reader: &Self::Reader) -> Self::Writer {
+                #writer_ident { #(#writer_inits,)* }
+            }
+
+            #[inline]
+            fn write(self, writer: &mut Self::Writer) -> #bloch::Result<()> {
+                #(#write_row_fields)*
+                ::core::result::Result::Ok(())
+            }
+        }
+    })
+}
+
+type VariantReader<'i> = (&'i Ident, TokenStream2);
+
+fn variant_readers<'i>(
+    input: &'i DeriveInput,
+    bloch: &TokenStream2,
+) -> Result<(Lifetime, Vec<VariantReader<'i>>), syn::Error> {
     let Data::Enum(en) = &input.data else {
         return Err(syn::Error::new(
             input.span(),
-            "FromVariant only supports enums",
+            "FromVariant/IntoVariant only support enums",
         ));
     };
     if en.variants.is_empty() {
         return Err(syn::Error::new(
             input.span(),
-            "FromVariant requires at least one variant",
+            "FromVariant/IntoVariant require at least one variant",
+        ));
+    }
+    // 255 is the NULL discriminator.
+    if en.variants.len() >= 255 {
+        return Err(syn::Error::new(
+            input.span(),
+            "Variant supports at most 254 variants",
         ));
     }
 
-    // Zero lifetimes is fine (all-owned payloads); a fresh one is used then.
+    // An enum with owned payloads can omit the lifetime, but its reader still needs one.
     let lt = match extract_optional_lifetime(input)? {
         Some(lt) => lt.clone(),
         None => Lifetime::new("'bloch", proc_macro2::Span::call_site()),
     };
 
-    let ident = &input.ident;
-    let (_, ty_generics, _) = input.generics.split_for_impl();
-    let num_variants = en.variants.len();
-
-    let mut reader_tys = Vec::with_capacity(num_variants);
-    let mut read_arms = Vec::with_capacity(num_variants);
-    let mut init_exprs = Vec::with_capacity(num_variants);
-    for (index, variant) in en.variants.iter().enumerate() {
+    let mut readers = Vec::with_capacity(en.variants.len());
+    for variant in &en.variants {
         let payload = extract_payload(variant)?;
-        let reader_ty = match parse_col_reader(variant)? {
+        let reader_ty = match col_attr::<syn::Type>(&variant.attrs, "reader")? {
             Some(ty) => ty.to_token_stream(),
             None => quote! { <#payload as #bloch::reader::Readable<#lt>>::Reader },
         };
-        reader_tys.push(reader_ty);
+        readers.push((&variant.ident, reader_ty));
+    }
+    Ok((lt, readers))
+}
 
-        let var_ident = &variant.ident;
+fn derive_from_variant_inner(input: &DeriveInput) -> Result<TokenStream2, syn::Error> {
+    let bloch = bloch_path()?;
+    let (lt, readers) = variant_readers(input, &bloch)?;
+    let ident = &input.ident;
+    let (_, ty_generics, _) = input.generics.split_for_impl();
+    let num_variants = readers.len();
+
+    let reader_tys = readers.iter().map(|(_, ty)| ty);
+    let read_arms = readers.iter().enumerate().map(|(index, (var_ident, _))| {
         let tuple_idx = syn::Index::from(index);
-        read_arms.push(quote! {
+        quote! {
             #index => ::core::result::Result::Ok(Self::#var_ident(
                 #bloch::reader::TryRead::try_read(&readers.#tuple_idx, idx)?,
             ))
-        });
-        init_exprs.push(quote! { ::core::convert::TryFrom::try_from(&marks[#index])? });
-    }
+        }
+    });
+    let init_exprs = (0..num_variants)
+        .map(|index| quote! { ::core::convert::TryFrom::try_from(&marks[#index])? });
 
     let arity_msg = format!("{ident} ({num_variants} variants)");
     let disc_msg = format!("{ident} discriminators");
@@ -365,6 +714,78 @@ fn derive_from_variant_inner(input: &DeriveInput) -> Result<TokenStream2, syn::E
     })
 }
 
+fn derive_into_variant_inner(input: &DeriveInput) -> Result<TokenStream2, syn::Error> {
+    let bloch = bloch_path()?;
+    let (lt, readers) = variant_readers(input, &bloch)?;
+    let ident = &input.ident;
+    let vis = &input.vis;
+    let name_ident = format_ident!("{}VariantValue", ident);
+    let (_, ty_generics, _) = input.generics.split_for_impl();
+    let type_name = match col_attr::<syn::LitStr>(&input.attrs, "type_name")? {
+        Some(name) => quote! { ::core::option::Option::Some(#name) },
+        None => quote! { ::core::option::Option::None },
+    };
+
+    let writer_tys = readers
+        .iter()
+        .map(|(_, ty)| quote! { <#ty as #bloch::writer::DefaultWriter<#lt>>::Writer })
+        .collect::<Vec<_>>();
+    // We name the writers at 'static so the marker can serve values of any lifetime.
+    let column_tys = writer_tys
+        .iter()
+        .map(|ty| static_writer_type(ty.clone(), &lt))
+        .collect::<Vec<_>>();
+    let type_names = (0..readers.len()).map(|index| {
+        let tuple_idx = syn::Index::from(index);
+        quote! { #bloch::writer::ColumnWriter::type_name(&columns.#tuple_idx) }
+    });
+    let writer_inits = readers.iter().enumerate().map(|(index, (_, ty))| {
+        let tuple_idx = syn::Index::from(index);
+        quote! { #bloch::writer::FromReader::<#lt, #ty>::from_reader(&readers.#tuple_idx) }
+    });
+    let write_arms = readers.iter().enumerate().map(|(index, (var_ident, ty))| {
+        let tuple_idx = syn::Index::from(index);
+        let discriminator = u8::try_from(index).expect("variant_readers bounds the count");
+        quote! {
+            Self::#var_ident(value) => {
+                #bloch::writer::FromReader::<#lt, #ty>::write_item(&mut columns.#tuple_idx, value)?;
+                ::core::result::Result::Ok(#discriminator)
+            }
+        }
+    });
+
+    Ok(quote! {
+        #[doc = ::core::concat!("Selects the column writers for `", ::core::stringify!(#ident), "` across input lifetimes.")]
+        #vis struct #name_ident;
+
+        #[automatically_derived]
+        impl #bloch::writer::VariantValue for #name_ident {
+            const TYPE_NAME: ::core::option::Option<&'static str> = #type_name;
+            type Value<#lt> = #ident #ty_generics;
+            type Columns = (#(#column_tys,)*);
+
+            fn type_names(columns: &Self::Columns) -> ::std::vec::Vec<::std::borrow::Cow<'static, str>> {
+                ::std::vec![#(#type_names,)*]
+            }
+        }
+
+        #[automatically_derived]
+        impl<#lt> #bloch::writer::IntoVariant<#lt> for #ident #ty_generics {
+            type Marker = #name_ident;
+
+            fn columns(readers: &Self::Readers) -> (#(#writer_tys,)*) {
+                (#(#writer_inits,)*)
+            }
+
+            fn write(self, columns: &mut (#(#writer_tys,)*)) -> #bloch::Result<u8> {
+                match self {
+                    #(#write_arms)*
+                }
+            }
+        }
+    })
+}
+
 fn extract_payload(variant: &Variant) -> Result<&syn::Type, syn::Error> {
     let Fields::Unnamed(fields) = &variant.fields else {
         return Err(syn::Error::new(
@@ -382,50 +803,6 @@ fn extract_payload(variant: &Variant) -> Result<&syn::Type, syn::Error> {
     };
 
     Ok(&payload.ty)
-}
-
-/// `#[col(reader = SomeReader<'a>)]`: overrides the payload's
-/// `Readable`-inferred column reader.
-fn parse_col_reader(variant: &Variant) -> Result<Option<syn::Type>, syn::Error> {
-    let mut reader = None;
-    for attr in variant.attrs.iter().filter(|a| a.path().is_ident("col")) {
-        match &attr.meta {
-            Meta::List(list) => {
-                list.parse_nested_meta(|meta| {
-                    if !meta.path.is_ident("reader") {
-                        return Err(syn::Error::new(
-                            meta.path.span(),
-                            format!(
-                                "only the `reader` attribute is supported; you provided: {}",
-                                meta.path.to_token_stream()
-                            ),
-                        ));
-                    }
-
-                    let value: syn::Type = meta.value()?.parse()?;
-                    if reader.replace(value).is_some() {
-                        return Err(syn::Error::new(
-                            meta.path.span(),
-                            "duplicate `reader` attribute",
-                        ));
-                    }
-
-                    Ok(())
-                })?;
-            }
-            other => {
-                return Err(syn::Error::new(
-                    other.span(),
-                    format!(
-                        "unsupported attribute form, use #[col(reader = ...)]; you passed: {}",
-                        other.to_token_stream()
-                    ),
-                ));
-            }
-        }
-    }
-
-    Ok(reader)
 }
 
 fn extract_lifetime(input: &DeriveInput) -> Result<&Lifetime, syn::Error> {
@@ -472,7 +849,8 @@ fn parse_field(field: &Field, index: usize) -> Result<ColSpec, syn::Error> {
         ));
     };
 
-    let name = match parse_col_name(field)? {
+    let (name, writer) = parse_field_attrs(field)?;
+    let name = match name {
         Some(expr) => expr.to_token_stream(),
         None => {
             let repr = ident.to_string();
@@ -487,49 +865,45 @@ fn parse_field(field: &Field, index: usize) -> Result<ColSpec, syn::Error> {
         vis: field.vis.clone(),
         index,
         name,
+        writer,
     })
 }
 
-fn parse_col_name(field: &Field) -> Result<Option<Expr>, syn::Error> {
+fn parse_field_attrs(field: &Field) -> Result<(Option<Expr>, Option<syn::Type>), syn::Error> {
     let mut name = None;
+    let mut writer = None;
     for attr in field.attrs.iter().filter(|a| a.path().is_ident("col")) {
-        match &attr.meta {
-            Meta::List(list) => {
-                list.parse_nested_meta(|meta| {
-                    if !meta.path.is_ident("name") {
-                        return Err(syn::Error::new(
-                            meta.path.span(),
-                            format!(
-                                "only the `name` attribute is supported; you provided: {}",
-                                meta.path.to_token_stream()
-                            ),
-                        ));
-                    }
-
-                    let value: Expr = meta.value()?.parse()?;
-                    if name.replace(value).is_some() {
-                        return Err(syn::Error::new(
-                            meta.path.span(),
-                            "duplicate `name` attribute",
-                        ));
-                    }
-
-                    Ok(())
-                })?;
+        attr.parse_nested_meta(|meta| {
+            let duplicate = if meta.path.is_ident("name") {
+                name.replace(meta.value()?.parse()?).is_some()
+            } else if meta.path.is_ident("writer") {
+                writer.replace(meta.value()?.parse()?).is_some()
+            } else {
+                return Err(meta.error("only `name` and `writer` are supported here"));
+            };
+            if duplicate {
+                return Err(meta.error("duplicate attribute"));
             }
-            other => {
-                return Err(syn::Error::new(
-                    other.span(),
-                    format!(
-                        "unsupported attribute form, use #[col(name = ...)]; you passed: {}",
-                        other.to_token_stream()
-                    ),
-                ));
-            }
-        }
+            Ok(())
+        })?;
     }
+    Ok((name, writer))
+}
 
-    Ok(name)
+fn col_attr<T: Parse>(attrs: &[Attribute], key: &str) -> Result<Option<T>, syn::Error> {
+    let mut value = None;
+    for attr in attrs.iter().filter(|a| a.path().is_ident("col")) {
+        attr.parse_nested_meta(|meta| {
+            if !meta.path.is_ident(key) {
+                return Err(meta.error(format!("only `{key}` is supported here")));
+            }
+            if value.replace(meta.value()?.parse::<T>()?).is_some() {
+                return Err(meta.error(format!("duplicate `{key}` attribute")));
+            }
+            Ok(())
+        })?;
+    }
+    Ok(value)
 }
 
 fn extract_fields(input: &DeriveInput) -> Result<&Punctuated<Field, Comma>, syn::Error> {

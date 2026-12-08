@@ -9,23 +9,21 @@ pub const TUINT64: u64 = 3;
 
 pub const LOW_CARDINALITY_VERSION: u64 = 1;
 
-/// ClickHouse code: `DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS`
+/// Maximum column count the Native block parser accepts (`DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS`).
 pub const MAX_NUM_COLUMNS: usize = 1_000_000;
 
-/// ClickHouse code: `DEFAULT_NATIVE_BINARY_MAX_NUM_ROWS`
+/// Maximum row count the Native block parser accepts (`DEFAULT_NATIVE_BINARY_MAX_NUM_ROWS`).
 pub const MAX_NUM_ROWS: usize = 1_000_000_000_000;
 
-/// ClickHouse code: `ColumnDynamic::MAX_DYNAMIC_TYPES_LIMIT`
+/// Maximum number of types a `Dynamic` column can store outside its shared variant.
 pub const MAX_DYNAMIC_TYPES: usize = 254;
 
-/// ClickHouse code: `SerializationDynamic::SerializationVersion::V1`. Writes `max_dynamic_types`
-/// before the type count; otherwise identical to V2.
+/// Dynamic prefix version that includes `max_dynamic_types` before the type count.
 pub const DYNAMIC_SERIALIZATION_V1: u64 = 1;
-/// ClickHouse code: `SerializationDynamic::SerializationVersion::V2`
+/// Dynamic prefix version that omits `max_dynamic_types`.
 pub const DYNAMIC_SERIALIZATION_V2: u64 = 2;
 
-/// ClickHouse code: `SerializationObject::SerializationVersion::V1`. Writes `max_dynamic_paths`
-/// before the path count; otherwise identical to V2.
+/// JSON prefix version that includes `max_dynamic_paths` before the path count.
 pub const JSON_SERIALIZATION_V1: u64 = 0;
-/// ClickHouse code: `SerializationObject::SerializationVersion::V2`
+/// JSON prefix version that omits `max_dynamic_paths`.
 pub const JSON_SERIALIZATION_V2: u64 = 2;

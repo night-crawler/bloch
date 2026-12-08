@@ -33,7 +33,7 @@ impl OffsetIndexPair for [zc::U64] {
         let start = if index == 0 {
             0
         } else {
-            // SAFETY: the successful `get` above proves `index < self.len()`.
+            // SAFETY: get(index) succeeded and index > 0, so index - 1 is in bounds.
             cast_offset(unsafe { self.get_unchecked(index - 1) }.get())?
         };
         Ok(Some((start, end)))
@@ -200,13 +200,13 @@ pub enum Type<'a> {
 
     Date,
     Date32,
-    DateTime(Tz),
-    DateTime64(u8, Tz),
-    /// Signed seconds as `Int32` (`DataTypeTime : DataTypeNumberBase<Int32>`); no timezone.
-    /// ClickHouse saturates only the text form at `±999:59:59`; stored values may exceed it.
+    /// None means the server timezone. We read it as UTC.
+    DateTime(Option<Tz>),
+    DateTime64(u8, Option<Tz>),
+    /// Signed Int32 seconds without a timezone.
+    /// ClickHouse clamps the text form at ±999:59:59, but stored values can exceed those bounds.
     Time,
-    /// Signed `Int64` ticks of `10^-precision` seconds
-    /// (`DataTypeTime64 : DataTypeDecimalBase<Time64>`); no timezone.
+    /// Signed Int64 ticks of 10^-precision seconds, without a timezone.
     Time64(u8),
     Interval(interval::Kind),
 
@@ -296,8 +296,7 @@ impl<'a> Type<'a> {
         }
     }
 
-    /// The `Variant` a `Geometry` column is serialized as. The element order is the
-    /// discriminator order, see [`Type::Geometry`].
+    /// The `Variant` for the `Geometry` serialization order.
     pub(crate) fn geometry_variant() -> Type<'a> {
         Type::Variant(vec![
             Type::LineString,
@@ -374,7 +373,6 @@ impl<'a> Type<'a> {
             Self::Tuple(_) => None,
             Self::NamedTuple(_) => None,
 
-            // TODO: is it always variable?
             Self::Variant(_) => None,
             Self::Dynamic => None,
             Self::Json(_) => None,
@@ -454,12 +452,14 @@ impl<'a> Type<'a> {
             Type::Date => Mark::Date(ByteView::try_from(data)?),
             Type::Date32 => Mark::Date32(ByteView::try_from(data)?),
             Type::DateTime(tz) => Mark::DateTime(DateTime {
-                tz,
+                tz: tz.unwrap_or(Tz::UTC),
+                explicit_tz: tz.is_some(),
                 data: ByteView::try_from(data)?,
             }),
             Type::DateTime64(precision, tz) => Mark::DateTime64(DateTime64 {
                 precision,
-                tz,
+                tz: tz.unwrap_or(Tz::UTC),
+                explicit_tz: tz.is_some(),
                 data: ByteView::try_from(data)?,
             }),
             Type::Time => Mark::Time(ByteView::try_from(data)?),
@@ -496,14 +496,13 @@ impl<'a> Type<'a> {
     }
 }
 
-/// A dynamic path is a whole `Dynamic` column: `SerializationObject` delegates its prefix and data
-/// to `SerializationDynamic`.
 #[derive(Debug)]
 pub enum JsonColumnHeader<'a> {
     Typed {
         typ: Type<'a>,
         header: TypeHeader<'a>,
     },
+    // Each dynamic path has the prefix and payload of a full Dynamic column.
     Dynamic(DynamicHeader<'a>),
 }
 

@@ -18,11 +18,13 @@ bstr = { workspace = true }
 chrono = { workspace = true }
 chrono-tz = { workspace = true }
 half = { workspace = true }
+hashbrown = { workspace = true }
 log = { workspace = true }
 mimalloc = { workspace = true, optional = true }
 nom = { workspace = true }
 paste = { workspace = true }
 rust_decimal = { workspace = true }
+rustc-hash = { workspace = true }
 serde = { workspace = true, optional = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }
@@ -32,6 +34,7 @@ zerocopy = { workspace = true }
 clickhouse = { workspace = true }
 criterion = { workspace = true }
 env_logger = { workspace = true }
+flate2 = { workspace = true }
 pretty_assertions = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
@@ -45,7 +48,15 @@ harness = false
 name = "throughput"
 harness = false
 
-# Fixed-work driver for `scripts/perf_rows.py`; not a criterion bench.
+[[bench]]
+name = "write"
+harness = false
+
+[[bench]]
+name = "write_batch"
+harness = false
+
+# The perf scripts need a fixed row count to report hardware counters per row.
 [[bench]]
 name = "rows"
 harness = false

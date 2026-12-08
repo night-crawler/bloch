@@ -1,8 +1,7 @@
-/// Deliberately doesn't support escaping because it's pain in `derive` and pain in general.
 use std::hint::cold_path;
 use std::str::{FromStr, from_utf8};
 
-use chrono_tz::{Tz, Tz::UTC};
+use chrono_tz::Tz;
 use nom::{
     IResult, Parser,
     branch::alt,
@@ -91,10 +90,7 @@ fn parse_decimal_type(input: &[u8]) -> IResult<&[u8], Type<'_>> {
     Ok((input, typ))
 }
 
-/// `Decimal32(S)` | `Decimal64(S)` | `Decimal128(S)` | `Decimal256(S)`: the precision is the
-/// type's maximum (`createExact` in `DataTypesDecimal.cpp`), so `S` is the only argument and must
-/// not exceed it. `NativeWriter` normalizes these to `Decimal(P, S)`, so they only appear in
-/// hand-written type strings.
+// In a name such as Decimal64(S), the storage width supplies the precision.
 fn parse_decimal_sized<'a>(input: &'a [u8]) -> IResult<&'a [u8], Type<'a>> {
     type Ctor<'a> = fn(u8) -> Type<'a>;
     let (input, (ctor, max_precision)) = preceded(
@@ -209,7 +205,7 @@ fn parse_datetime64(input: &[u8]) -> IResult<&[u8], Type<'_>> {
                 ws(char(')')),
             ),
         ),
-        |(precision, tz)| Type::DateTime64(precision, tz.unwrap_or(UTC)),
+        |(precision, tz)| Type::DateTime64(precision, tz),
     )
     .parse(input)
 }
@@ -221,7 +217,7 @@ fn parse_datetime_tz(input: &[u8]) -> IResult<&[u8], Type<'_>> {
             tag("DateTime"),
             delimited(ws(char('(')), quoted_tz, ws(char(')'))),
         ),
-        Type::DateTime,
+        |tz| Type::DateTime(Some(tz)),
     )
     .parse(input)
 }
@@ -232,8 +228,7 @@ fn parse_tuple(input: &[u8]) -> IResult<&[u8], Type<'_>> {
             tag("Tuple"),
             delimited(
                 ws(char('(')),
-                // `SELECT tuple()` case
-                // so not separated_list1
+                // SELECT tuple() produces Tuple() with no element types.
                 separated_list0(ws(char(',')), parse_type),
                 ws(char(')')),
             ),
@@ -243,7 +238,6 @@ fn parse_tuple(input: &[u8]) -> IResult<&[u8], Type<'_>> {
     .parse(input)
 }
 
-/// `Time64(P)`; `DataTypeTime64` rejects a timezone argument, so none is parsed.
 fn parse_time64(input: &[u8]) -> IResult<&[u8], Type<'_>> {
     map(
         preceded(
@@ -262,9 +256,9 @@ fn parse_time64(input: &[u8]) -> IResult<&[u8], Type<'_>> {
 fn parse_date_primitives(input: &[u8]) -> IResult<&[u8], Type<'_>> {
     alt((
         parse_datetime64,
-        map(tag("DateTime64"), |_| Type::DateTime64(3, UTC)),
+        map(tag("DateTime64"), |_| Type::DateTime64(3, None)),
         parse_datetime_tz,
-        map(tag("DateTime"), |_| Type::DateTime(UTC)),
+        map(tag("DateTime"), |_| Type::DateTime(None)),
         map(tag("Date32"), |_| Type::Date32),
         map(tag("Date"), |_| Type::Date),
         parse_time64,
@@ -481,9 +475,7 @@ fn parse_lowcardinality(input: &[u8]) -> IResult<&[u8], Type<'_>> {
 
 /// `SimpleAggregateFunction(f, T)` | `SimpleAggregateFunction(f(params), T)` -> `T`.
 fn parse_simple_aggregate_function(input: &[u8]) -> IResult<&[u8], Type<'_>> {
-    // `DataTypeCustomSimpleAggregateFunction` is a custom name over `T`, serialized as `T`
-    // (`create()` in `DataTypeCustomSimpleAggregateFunction.cpp` builds a `DataTypeCustomDesc`
-    // with a null serialization), so nothing of `f` or `params` survives into the wire format.
+    // SimpleAggregateFunction(f, T) stores plain T values, even when f takes parameters.
     preceded(
         tag("SimpleAggregateFunction"),
         delimited(
@@ -616,6 +608,7 @@ fn parse_enum16(input: &[u8]) -> IResult<&[u8], Type<'_>> {
     .parse(input)
 }
 
+// Quoted names end at the next delimiter; we don't interpret escape sequences.
 pub fn parse_type(input: &[u8]) -> IResult<&[u8], Type<'_>> {
     alt((
         parse_lowcardinality,
@@ -672,7 +665,6 @@ mod tests {
         assert!(parse_decimal_sized(b"Decimal64(19)").is_err());
         assert!(parse_decimal_sized(b"Decimal128(39)").is_err());
         assert!(parse_decimal_sized(b"Decimal256(77)").is_err());
-        // `Decimal32(P, S)` is not a ClickHouse type: `Decimal32` takes the scale only.
         assert!(parse_decimal_sized(b"Decimal32(9, 3)").is_err());
     }
 
@@ -974,26 +966,26 @@ mod tests {
     #[test]
     fn datetime_forms() {
         use chrono_tz::{Asia::Tokyo, Europe::Berlin};
-        assert_eq!(Type::from_bytes(b"DateTime").unwrap(), Type::DateTime(UTC));
+        assert_eq!(Type::from_bytes(b"DateTime").unwrap(), Type::DateTime(None));
         assert_eq!(
             Type::from_bytes(b"DateTime('Europe/Berlin')").unwrap(),
-            Type::DateTime(Berlin)
+            Type::DateTime(Some(Berlin))
         );
         assert_eq!(
             Type::from_bytes(b"DateTime64").unwrap(),
-            Type::DateTime64(3, UTC)
+            Type::DateTime64(3, None)
         );
         assert_eq!(
             Type::from_bytes(b"DateTime64(6)").unwrap(),
-            Type::DateTime64(6, UTC)
+            Type::DateTime64(6, None)
         );
         assert_eq!(
             Type::from_bytes(b"DateTime64(9, 'Asia/Tokyo')").unwrap(),
-            Type::DateTime64(9, Tokyo)
+            Type::DateTime64(9, Some(Tokyo))
         );
         assert_eq!(
             Type::from_bytes(b"Nullable(DateTime64(3))").unwrap(),
-            Type::Nullable(Box::new(Type::DateTime64(3, UTC)))
+            Type::Nullable(Box::new(Type::DateTime64(3, None)))
         );
         assert!(Type::from_bytes(b"DateTime('Mars/Olympus')").is_err());
         assert!(Type::from_bytes(b"DateTime64(3, 'Mars/Olympus')").is_err());

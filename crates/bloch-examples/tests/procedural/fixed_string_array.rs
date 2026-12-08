@@ -28,13 +28,6 @@ fn fixed_string_array() -> TestResult {
     let data = std::fs::read(crate::common::fixture("fixed_string_array.native"))?;
     let (_, block) = parse_single(&data)?;
 
-    // 0,"['fixed string 1\u0000\u0000', 'fixed string 2\u0000\u0000']"
-    // 1,"['fixed string 3\u0000\u0000', 'fixed string 4\u0000\u0000']"
-    // 2,"['fixed string 5\u0000\u0000', 'fixed string 6\u0000\u0000']"
-    // 3,['fixed string 7\u0000\u0000']
-    // 4,[]
-    // 5,"['fixed string 8\u0000\u0000', 'fixed string 9\u0000\u0000']"
-
     let expected: [&[&[u8]]; 6] = [
         &[b"fixed string 1\0\0", b"fixed string 2\0\0"],
         &[b"fixed string 3\0\0", b"fixed string 4\0\0"],

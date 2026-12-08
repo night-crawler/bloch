@@ -27,12 +27,6 @@ fn fixed_string_sample() -> TestResult {
     let data = std::fs::read(crate::common::fixture("fixed_string_sample.native"))?;
     let (_, block) = parse_single(&data)?;
 
-    // 0,fixed string 1
-    // 1,fixed string 2
-    // 2,fixed string 3
-    // 3,fixed string 4
-    // 4,fixed string 5 q
-
     let expected = [
         "fixed string 1",
         "fixed string 2",

@@ -71,9 +71,7 @@ fn deserialize_json(c: &mut Criterion) {
 }
 
 fn deserialize_json_wide(c: &mut Criterion) {
-    // Wide+deep JSON fixture pulled from a live ClickHouse server; see
-    // benches/README.md. Stresses PathTree construction (wide root-level
-    // sibling set) and the serde subtree-activity walk.
+    // We use a server-generated fixture with many sibling paths to exercise wide JSON objects.
     let data = fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/benches/testdata/json_wide.native"

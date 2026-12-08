@@ -41,6 +41,11 @@ impl<'a> ParseContext<'a> {
     }
 }
 
+/// Reads one Native block and returns the remaining bytes.
+/// Empty input yields an empty block.
+/// The block keeps columns in wire order, including duplicate names. [`ParsedBlock::mark`]
+/// returns the first match.
+/// Use `markers` by position to distinguish duplicates.
 pub fn parse_single(input: &[u8]) -> IResult<&[u8], ParsedBlock<'_>> {
     if input.is_empty() {
         return Ok((
@@ -96,7 +101,6 @@ pub fn parse_single(input: &[u8]) -> IResult<&[u8], ParsedBlock<'_>> {
         debug!("column name: {column_name}");
         // CH allows duplicate column names, but only procedural parsing can work with it and
         // derive will silently take the first column.
-        // TODO: index access / mention it docs / whatever
         parse_context.column_name = column_name;
         col_names.push(column_name);
 
@@ -300,7 +304,7 @@ from numbers(3) format Native;
         var_str(&mut b, "Array(UInt8)");
         b.extend_from_slice(&5u64.to_le_bytes());
         b.extend_from_slice(&2u64.to_le_bytes());
-        b.extend_from_slice(&[0, 1]); // last offset = 2 -> inner decoded with 2 rows
+        b.extend_from_slice(&[0, 1]); // enough elements for the last offset, but not the first
 
         match parse_single(&b) {
             Err(err) => assert!(

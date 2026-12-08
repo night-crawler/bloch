@@ -40,12 +40,6 @@ fn render_variant_value(value: Value<'_>) -> TestResult<String> {
 fn dynamic_null() -> TestResult {
     let buf = std::fs::read(crate::common::fixture("dynamic_null.native"))?;
     let (_, block) = parse_single(&buf)?;
-    // ┌─id─┬─dyn──┬─arr──────────┐
-    // │  0 │ 42   │ [1,NULL,'a'] │
-    // │  1 │ ᴺᵁᴸᴸ │ []           │
-    // │  2 │ x    │ [NULL]       │
-    // │  3 │ ᴺᵁᴸᴸ │ [NULL,NULL]  │
-    // └────┴──────┴──────────────┘
     assert_eq!(block.num_rows, 4);
     let dyn_mark = &block.markers[1];
     let arr = &block.markers[2];

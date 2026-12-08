@@ -7,6 +7,7 @@ use chrono_tz::Tz;
 use log::debug;
 use std::collections::HashMap;
 use std::{
+    io,
     iter::Peekable,
     net::{Ipv4Addr, Ipv6Addr},
     ops::Range,
@@ -23,14 +24,14 @@ pub mod reader;
 pub mod slice;
 pub(crate) mod types;
 pub mod value;
+pub mod writer;
 pub mod zc;
 
-pub use bloch_derive::{FromBlock, FromVariant};
+pub use bloch_derive::{FromBlock, FromVariant, IntoVariant, WriteBlock};
 pub use bstr::BStr;
 pub use error::Error;
 pub use interval::Interval;
-// Same name as the derive macro on purpose (macro vs type namespace):
-// `use crate::FromBlock;` imports both, serde-style.
+// We export each trait beside its derive macro so callers can import both with one `use`.
 pub use reader::{FromBlock, FromVariant};
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -295,6 +296,147 @@ impl<'a> ParsedBlock<'a> {
     }
 }
 
+/// Writes rows into uncompressed ClickHouse Native blocks.
+///
+/// ```ignore
+/// let mut writer = BlockWriter::from_reader(&source);
+/// for block in blocks {
+///     for row in block { writer.write(row)?; }
+///     writer.encode(&mut out)?;
+/// }
+/// ```
+///
+/// [`Self::encode`] empties the writer. Built-in column writers retain buffer
+/// and dictionary table capacity for the next block.
+///
+/// Built-in column writers own the values they keep.
+pub struct BlockWriter<W: writer::RowWriter> {
+    writer: W,
+    rows: usize,
+    failed: bool,
+}
+
+impl<W: writer::RowWriter + Default> Default for BlockWriter<W> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<W: writer::RowWriter> BlockWriter<W> {
+    #[inline]
+    pub fn new() -> Self
+    where
+        W: Default,
+    {
+        Self::with_writer(W::default())
+    }
+
+    pub fn with_capacity(rows: usize) -> Self
+    where
+        W: Default,
+    {
+        let mut writer = Self::new();
+        writer.reserve(rows);
+        writer
+    }
+
+    /// Copies column settings such as fixed string lengths and time zones from `reader`
+    /// and reserves capacity for the source block.
+    pub fn from_reader<'a, Reader>(reader: &Reader) -> Self
+    where
+        Reader: reader::TryRead<'a>,
+        Reader::Item: writer::Row<Reader = Reader, Writer = W>,
+    {
+        let mut writer = Self::with_writer(<Reader::Item as writer::Row>::writer(reader));
+        writer.reserve(reader.len());
+        writer
+    }
+
+    #[inline]
+    pub const fn with_writer(writer: W) -> Self {
+        Self {
+            writer,
+            rows: 0,
+            failed: false,
+        }
+    }
+
+    pub fn reserve(&mut self, rows: usize) {
+        self.writer.reserve(rows);
+    }
+
+    // Wide row structs can reach several hundred bytes. If this call stays out of line, callers
+    // looping over a slice copy every row onto the stack before passing it by value. We
+    // force-inline it so the loop reads each field straight from the source slice.
+    #[inline(always)]
+    pub fn write<R: writer::Row<Writer = W>>(&mut self, row: R) -> Result<()> {
+        if self.failed {
+            return Err(Error::WriteFailed);
+        }
+        if let Err(error) = row.write(&mut self.writer) {
+            self.failed = true;
+            return Err(error);
+        }
+        self.rows += 1;
+        Ok(())
+    }
+
+    #[inline]
+    pub const fn rows(&self) -> usize {
+        self.rows
+    }
+
+    /// Returns the number of column data bytes. This excludes the block header,
+    /// column names, type names, and serialization prefixes.
+    #[inline(always)]
+    pub fn data_len(&self) -> usize {
+        self.writer.data_len()
+    }
+
+    /// Returns the number of bytes [`Self::encode`] writes besides the column data: the block
+    /// header, column names, type names, and serialization prefixes.
+    pub fn header_len(&self) -> usize {
+        writer::varuint_len(W::NUM_COLUMNS as u64)
+            + writer::varuint_len(self.rows as u64)
+            + self.writer.header_len(self.rows)
+    }
+
+    /// Returns the size of the block that [`Self::encode`] writes for the buffered rows.
+    pub fn total_len(&self) -> usize {
+        self.header_len() + self.data_len()
+    }
+
+    /// Writes the block directly to `out` and empties the writer, even on error.
+    /// An I/O error can leave a partial block in `out`.
+    pub fn encode(&mut self, out: &mut impl io::Write) -> Result<()> {
+        let result = self.write_block(out);
+        self.writer.clear();
+        self.rows = 0;
+        self.failed = false;
+        result
+    }
+
+    pub fn encode_into(mut self, out: &mut impl io::Write) -> Result<()> {
+        self.write_block(out)
+    }
+
+    fn write_block(&mut self, out: &mut impl io::Write) -> Result<()> {
+        if self.failed {
+            return Err(Error::WriteFailed);
+        }
+        self.writer.flush()?;
+
+        let mut header = [0u8; 2 * writer::MAX_VARUINT_LEN];
+        let mut len = writer::write_varuint_slice(W::NUM_COLUMNS as u64, &mut header);
+        len += writer::write_varuint_slice(self.rows as u64, &mut header[len..]);
+
+        out.write_all(&header[..len])?;
+        self.writer.encode(self.rows, out)?;
+
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub struct BlocksIterator<'data: 'iter, 'iter> {
     blocks: Peekable<std::slice::Iter<'iter, ParsedBlock<'data>>>,
@@ -311,23 +453,19 @@ impl<'data, 'iter> BlocksIterator<'data, 'iter> {
 
     /// Reorders each block's columns in place, then iterates over its rows.
     ///
-    /// The requested columns form a prefix in `order`. Duplicate names are matched
-    /// by occurrence: the kth request for a name selects the kth occurrence of
-    /// that name in the original column layout. All unselected columns, including
-    /// surplus occurrences of requested names, follow in their original relative
-    /// order. Column names and their markers move together; row order is unchanged.
-    /// The reordered layout remains in `blocks` after the iterator is dropped.
+    /// The requested columns come first, in `order`. Each request takes the next
+    /// occurrence of that name. Remaining columns keep their relative order.
+    /// Rows keep their original order.
+    /// Dropping the iterator leaves the columns in their new order.
     ///
     /// For example, source columns `[x, a₁, b, a₂, y, a₃]` and an order of
     /// `["a", "b", "a"]` produce `[a₁, b, a₂, x, y, a₃]`, where subscripts
     /// distinguish source columns all named `"a"`.
     ///
-    /// If either `blocks` or `order` is empty, no reordering or validation occurs.
-    /// Otherwise, before mutating any block, checks that the first block contains
-    /// every requested occurrence and that all blocks have identical column-name
-    /// sequences (including duplicates and their positions). These checks do not
-    /// compare column types. A failed check returns [`Error::InvalidColumnOrder`]
-    /// without changing any block.
+    /// An empty `blocks` or `order` skips validation and reordering. Otherwise,
+    /// every block must have the same column names in the same order, with enough
+    /// occurrences of each requested name. Column types may differ. If validation
+    /// fails, this returns [`Error::InvalidColumnOrder`] without changing any block.
     ///
     /// For name-based reader construction, see [`macro@FromBlock`].
     pub fn new_ordered(blocks: &'iter mut [ParsedBlock<'data>], order: &[&str]) -> Result<Self> {
@@ -642,12 +780,10 @@ mod tests {
 
     #[test]
     fn reorder_rejects_blocks_with_different_layouts() {
-        // Block 0 alone satisfies the order; block 1 must still be checked.
         let mut blocks = [block(&["a", "b"], &[0, 1]), block(&["a"], &[0])];
         let err = reorder_block_cols(&mut blocks, &["b", "a"]).unwrap_err();
         assert!(matches!(err, Error::InvalidColumnOrder(_)), "{err}");
 
-        // Same width, different names: must not be silently permuted by block 0's layout.
         let mut blocks = [block(&["a", "b"], &[0, 1]), block(&["b", "a"], &[1, 0])];
         let err = reorder_block_cols(&mut blocks, &["b", "a"]).unwrap_err();
         assert!(matches!(err, Error::InvalidColumnOrder(_)), "{err}");
