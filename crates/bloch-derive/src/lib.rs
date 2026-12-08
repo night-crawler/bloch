@@ -575,9 +575,7 @@ fn derive_write_block_inner(input: &DeriveInput) -> Result<TokenStream2, syn::Er
                 #writer_ident { #(#writer_inits,)* }
             }
 
-            // We force-inline row writes so loops over wide row structs read fields straight from
-            // the source slice.
-            #[inline(always)]
+            #[inline]
             fn write(self, writer: &mut Self::Writer) -> #bloch::Result<()> {
                 #(#write_fields)*
                 ::core::result::Result::Ok(())
@@ -608,9 +606,7 @@ fn derive_write_block_inner(input: &DeriveInput) -> Result<TokenStream2, syn::Er
                 #writer_ident { #(#writer_inits,)* }
             }
 
-            // We force-inline row writes so loops over wide row structs read fields straight from
-            // the source slice.
-            #[inline(always)]
+            #[inline]
             fn write(self, writer: &mut Self::Writer) -> #bloch::Result<()> {
                 #(#write_row_fields)*
                 ::core::result::Result::Ok(())

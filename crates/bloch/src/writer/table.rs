@@ -2,7 +2,6 @@ use std::borrow::Borrow as _;
 use std::hash::{BuildHasher, Hash, Hasher as _};
 
 use hashbrown::HashTable;
-use hashbrown::hash_table::Entry;
 
 use super::{FixedWidthColumn, LcColumn, LcKey, Str, string::ByteBuffer};
 use crate::Result;
@@ -34,8 +33,8 @@ pub trait Slots<Inner: LcColumn + ?Sized, S: BuildHasher + Default> {
 }
 
 // Lookup table for Copy fixed-width columns (such as integers, floats, UUIDs, and timestamps).
-// High-cardinality numeric columns (like stack frame addresses) miss often on fresh batches, so we
-// use `HashTable::entry` to hash and probe once on a miss.
+// Most lookups hit an existing slot, so we probe read-only with `find` on the hot path and keep
+// table growth and rehashing inside a cold `insert_unique` helper.
 pub struct FixedWidth<K: Copy, S> {
     slots: HashTable<(K, u32)>,
     default_key: K,
@@ -63,12 +62,14 @@ impl<K: Copy + Hash + Eq, S: BuildHasher + Default> FixedWidth<K, S> {
     }
 
     #[inline(always)]
-    fn next_index(&self) -> usize {
-        self.slots.len() + usize::from(self.nullable)
+    fn next_slot(&self) -> Result<u32> {
+        Ok(u32::try_from(
+            self.slots.len() + usize::from(self.nullable),
+        )?)
     }
 
-    // We defer seeding slot zero until the first write so fresh writers with empty or all-NULL
-    // columns stay unallocated.
+    // We defer seeding slot zero until the first miss so fresh writers with empty or all-NULL
+    // columns stay unallocated and every hot hit skips the empty-table check.
     #[cold]
     #[inline(never)]
     fn seed_default(&mut self) {
@@ -79,11 +80,11 @@ impl<K: Copy + Hash + Eq, S: BuildHasher + Default> FixedWidth<K, S> {
             });
     }
 
-    #[inline(always)]
-    fn ensure_seeded(&mut self) {
-        if !self.nullable && self.slots.is_empty() {
-            self.seed_default();
-        }
+    #[cold]
+    #[inline(never)]
+    fn insert_unique(&mut self, hash: u64, key: K, slot: u32) {
+        self.slots
+            .insert_unique(hash, (key, slot), |&(k, _)| self.hasher.hash_one(k));
     }
 
     #[inline(always)]
@@ -98,19 +99,19 @@ impl<K: Copy + Hash + Eq, S: BuildHasher + Default> FixedWidth<K, S> {
     {
         let key = value.into_owned();
         let hash = self.hasher.hash_one(key);
-        let next_index = self.next_index();
-        match self
-            .slots
-            .entry(hash, |&(k, _)| k == key, |&(k, _)| self.hasher.hash_one(k))
-        {
-            Entry::Occupied(entry) => Ok(entry.get().1),
-            Entry::Vacant(entry) => {
-                let slot = u32::try_from(next_index)?;
-                write(inner, value)?;
-                entry.insert((key, slot));
-                Ok(slot)
+        if let Some(&(_, slot)) = self.slots.find(hash, |&(k, _)| k == key) {
+            return Ok(slot);
+        }
+        if !self.nullable && self.slots.is_empty() {
+            self.seed_default();
+            if key == self.default_key {
+                return Ok(0);
             }
         }
+        let slot = self.next_slot()?;
+        write(inner, value)?;
+        self.insert_unique(hash, key, slot);
+        Ok(slot)
     }
 }
 
@@ -150,7 +151,6 @@ where
                 Borrowed = <FixedWidthColumn<T> as LcColumn>::Borrowed,
             >,
     {
-        self.ensure_seeded();
         self.lookup_or_insert(inner, value, write)
     }
 
@@ -168,10 +168,6 @@ where
                 Borrowed = <FixedWidthColumn<T> as LcColumn>::Borrowed,
             >,
     {
-        if values.is_empty() {
-            return Ok(());
-        }
-        self.ensure_seeded();
         for &value in values {
             on_slot(self.lookup_or_insert(inner, value, &write)?);
         }
@@ -355,13 +351,6 @@ impl<S: BuildHasher + Default> Bytes<S> {
     }
 
     #[inline(always)]
-    fn ensure_seeded(&mut self) {
-        if !self.nullable && self.slots.is_empty() {
-            self.seed_default();
-        }
-    }
-
-    #[inline(always)]
     fn lookup_or_insert<Inner: ByteBuffer, V>(
         &mut self,
         inner: &mut Inner,
@@ -403,6 +392,12 @@ impl<S: BuildHasher + Default> Bytes<S> {
         value: V,
         write: impl FnOnce(&mut Inner, V) -> Result<()>,
     ) -> Result<u32> {
+        if !self.nullable && self.slots.is_empty() {
+            self.seed_default();
+            if bytes.is_empty() {
+                return Ok(0);
+            }
+        }
         let slot = self.next_slot()?;
         let len = bytes.len();
         let entry = if len <= ByteSlot::INLINE_LIMIT {
@@ -445,7 +440,6 @@ impl<S: BuildHasher + Default> Slots<Str, S> for Bytes<S> {
     where
         V: LcKey<Owned = Box<str>, Borrowed = str>,
     {
-        self.ensure_seeded();
         let borrowed = value.as_borrowed();
         let bytes = borrowed.borrow().as_bytes();
         self.lookup_or_insert(inner, bytes, value, write)
@@ -462,10 +456,6 @@ impl<S: BuildHasher + Default> Slots<Str, S> for Bytes<S> {
     where
         V: LcKey<Owned = Box<str>, Borrowed = str>,
     {
-        if values.is_empty() {
-            return Ok(());
-        }
-        self.ensure_seeded();
         for &value in values {
             let borrowed = value.as_borrowed();
             let bytes = borrowed.borrow().as_bytes();
@@ -499,7 +489,6 @@ impl<S: BuildHasher + Default> Slots<super::Bytes, S> for Bytes<S> {
     where
         V: LcKey<Owned = Box<[u8]>, Borrowed = [u8]>,
     {
-        self.ensure_seeded();
         let borrowed = value.as_borrowed();
         let bytes = borrowed.borrow();
         self.lookup_or_insert(inner, bytes, value, write)
@@ -516,10 +505,6 @@ impl<S: BuildHasher + Default> Slots<super::Bytes, S> for Bytes<S> {
     where
         V: LcKey<Owned = Box<[u8]>, Borrowed = [u8]>,
     {
-        if values.is_empty() {
-            return Ok(());
-        }
-        self.ensure_seeded();
         for &value in values {
             let borrowed = value.as_borrowed();
             let bytes = borrowed.borrow();
