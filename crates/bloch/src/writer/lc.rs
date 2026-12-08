@@ -1,5 +1,4 @@
 use std::borrow::{Borrow, Cow};
-use std::collections::HashMap;
 use std::hash::{BuildHasher, Hash};
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -8,6 +7,7 @@ use rustc_hash::FxBuildHasher;
 
 use super::{
     Bytes, ColumnWriter, DefaultWriter, FixedWidth, FixedWidthColumn, FromReader, Str, ValueWriter,
+    table::{self, Slots as _},
     write_full_width_le, write_le,
 };
 use crate::{
@@ -33,15 +33,21 @@ pub trait LcKey: Copy {
 
 /// Associates a dictionary's value writer with the keys it uses to recognize repeated values.
 pub trait LcColumn: ValueWriter {
-    type Key: Hash + Eq + Clone;
+    type Key: Hash + Eq + Clone + Borrow<Self::Borrowed>;
+    type Borrowed: Hash + Eq + ?Sized;
+    #[doc(hidden)]
+    type Table<S: BuildHasher + Default>: table::Slots<Self, S>;
     fn default_key() -> Self::Key;
 }
 
 impl<T: FixedWidth> LcColumn for FixedWidthColumn<T>
 where
     T::Value<'static>: LcKey,
+    <T::Value<'static> as LcKey>::Owned: Copy,
 {
     type Key = <T::Value<'static> as LcKey>::Owned;
+    type Borrowed = <T::Value<'static> as LcKey>::Borrowed;
+    type Table<S: BuildHasher + Default> = table::FixedWidth<Self::Key, S>;
     fn default_key() -> Self::Key {
         <T::Value<'static> as LcKey>::default_key()
     }
@@ -49,6 +55,8 @@ where
 
 impl LcColumn for Str {
     type Key = Box<str>;
+    type Borrowed = str;
+    type Table<S: BuildHasher + Default> = table::Bytes<S>;
     fn default_key() -> Box<str> {
         <&str>::default_key()
     }
@@ -56,6 +64,8 @@ impl LcColumn for Str {
 
 impl LcColumn for Bytes {
     type Key = Box<[u8]>;
+    type Borrowed = [u8];
+    type Table<S: BuildHasher + Default> = table::Bytes<S>;
     fn default_key() -> Box<[u8]> {
         <&[u8]>::default_key()
     }
@@ -66,12 +76,15 @@ macro_rules! lc_key {
         impl LcKey for $t {
             type Owned = Self;
             type Borrowed = Self;
+            #[inline(always)]
             fn default_key() -> Self {
                 $default
             }
+            #[inline(always)]
             fn as_borrowed(self) -> impl Borrow<Self> {
                 self
             }
+            #[inline(always)]
             fn into_owned(self) -> Self {
                 self
             }
@@ -81,12 +94,15 @@ macro_rules! lc_key {
         impl LcKey for $t {
             type Owned = $key;
             type Borrowed = $key;
+            #[inline(always)]
             fn default_key() -> $key {
                 $default
             }
+            #[inline(always)]
             fn as_borrowed(self) -> impl Borrow<$key> {
                 self.into_owned()
             }
+            #[inline(always)]
             fn into_owned(self) -> $key {
                 let $v = self;
                 $expr
@@ -108,14 +124,16 @@ lc_key!(
     u128 = 0,
     usize = 0,
     bool = false,
-    uuid::Uuid = uuid::Uuid::nil(),
-    Ipv4Addr = Ipv4Addr::UNSPECIFIED,
-    Ipv6Addr = Ipv6Addr::UNSPECIFIED,
     chrono::NaiveDate = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap(),
     chrono::TimeDelta = chrono::TimeDelta::zero(),
     rust_decimal::Decimal = rust_decimal::Decimal::ZERO,
 );
 lc_key!(
+    // Uuid and IP address `Hash` impls hash a byte slice and branch on length.
+    // We convert them to fixed integers so FxHasher hashes them in one multiply.
+    uuid::Uuid => u128 = 0, |v| v.as_u128();
+    Ipv4Addr => u32 = 0, |v| u32::from(v);
+    Ipv6Addr => u128 = 0, |v| u128::from(v);
     f32 => u32 = 0, |v| v.to_bits().rotate_left(16);
     f64 => u64 = 0, |v| v.to_bits().rotate_left(32);
     half::bf16 => u16 = 0, |v| v.to_bits();
@@ -129,6 +147,7 @@ impl LcKey for &str {
     fn default_key() -> Box<str> {
         "".into()
     }
+    #[inline(always)]
     fn as_borrowed(self) -> impl Borrow<str> {
         self
     }
@@ -143,6 +162,7 @@ impl LcKey for &bstr::BStr {
     fn default_key() -> Box<[u8]> {
         [].into()
     }
+    #[inline(always)]
     fn as_borrowed(self) -> impl Borrow<[u8]> {
         <&[u8]>::from(self)
     }
@@ -157,6 +177,7 @@ impl LcKey for &[u8] {
     fn default_key() -> Box<[u8]> {
         [].into()
     }
+    #[inline(always)]
     fn as_borrowed(self) -> impl Borrow<[u8]> {
         self
     }
@@ -165,81 +186,54 @@ impl LcKey for &[u8] {
     }
 }
 
-struct Dictionary<Inner: LcColumn, S> {
-    slots: HashMap<Inner::Key, u32, S>,
-    default: Inner::Key,
-    nullable: bool,
+struct Dictionary<Inner: LcColumn, S: BuildHasher + Default> {
+    table: Inner::Table<S>,
     inner: Inner,
     indices: Vec<u32>,
 }
 
 impl<Inner: LcColumn, S: BuildHasher + Default> Dictionary<Inner, S> {
-    fn new(inner: Inner, nullable: bool, capacity: usize) -> Self {
-        let mut this = Self {
-            slots: HashMap::with_capacity_and_hasher(capacity, S::default()),
-            default: Inner::default_key(),
-            nullable,
+    fn new(mut inner: Inner, nullable: bool, capacity: usize) -> Self {
+        inner.push_default();
+        Self {
+            table: Inner::Table::<S>::new(capacity, nullable),
             inner,
             indices: Vec::new(),
-        };
-        this.seed();
-        this
-    }
-
-    fn seed(&mut self) {
-        self.inner.push_default();
-        // In a nullable dictionary, slot zero means NULL. We leave it out of the
-        // lookup so a non-null default, such as the empty string, gets its own slot.
-        if !self.nullable {
-            self.slots.insert(self.default.clone(), 0);
         }
     }
 
+    #[inline]
     fn slot<V>(&mut self, value: V, write: impl FnOnce(&mut Inner, V) -> Result<()>) -> Result<u32>
     where
-        V: LcKey<Owned = Inner::Key>,
-        Inner::Key: Borrow<V::Borrowed>,
+        V: LcKey<Owned = Inner::Key, Borrowed = Inner::Borrowed>,
     {
-        if let Some(&index) = self.slots.get(value.as_borrowed().borrow()) {
-            return Ok(index);
-        }
-        let index = u32::try_from(self.slots.len() + usize::from(self.nullable))?;
-        self.slots.insert(value.into_owned(), index);
-        write(&mut self.inner, value)?;
-        Ok(index)
+        self.table.slot(&mut self.inner, value, write)
     }
 
+    #[inline]
     fn write<V>(&mut self, value: V, write: impl FnOnce(&mut Inner, V) -> Result<()>) -> Result<()>
     where
-        V: LcKey<Owned = Inner::Key>,
-        Inner::Key: Borrow<V::Borrowed>,
+        V: LcKey<Owned = Inner::Key, Borrowed = Inner::Borrowed>,
     {
         let index = self.slot(value, write)?;
         self.indices.push(index);
         Ok(())
     }
 
+    #[inline]
     fn write_slice<V>(
         &mut self,
         values: &[V],
         write: impl Fn(&mut Inner, V) -> Result<()>,
     ) -> Result<()>
     where
-        V: LcKey<Owned = Inner::Key>,
-        Inner::Key: Borrow<V::Borrowed>,
+        V: LcKey<Owned = Inner::Key, Borrowed = Inner::Borrowed>,
     {
         self.indices.reserve(values.len());
-        for &value in values {
-            if let Some(&index) = self.slots.get(value.as_borrowed().borrow()) {
-                self.indices.push(index);
-            } else {
-                let index = u32::try_from(self.slots.len() + usize::from(self.nullable))?;
-                self.slots.insert(value.into_owned(), index);
-                self.indices.push(index);
-                write(&mut self.inner, value)?;
-            }
-        }
-        Ok(())
+        self.table
+            .slots_for_slice(&mut self.inner, values, write, |slot| {
+                self.indices.push(slot);
+            })
     }
 
     fn write_prefix(&self, out: &mut dyn Write) -> io::Result<()> {
@@ -261,7 +255,7 @@ impl<Inner: LcColumn, S: BuildHasher + Default> Dictionary<Inner, S> {
     }
 
     fn dictionary_size(&self) -> usize {
-        self.slots.len() + usize::from(self.nullable)
+        self.table.dict_len()
     }
 
     fn write_data(&self, out: &mut dyn Write) -> io::Result<()> {
@@ -271,8 +265,10 @@ impl<Inner: LcColumn, S: BuildHasher + Default> Dictionary<Inner, S> {
         let dictionary_size = self.dictionary_size();
         let index_type = Self::index_type(dictionary_size);
         let flags = HAS_ADDITIONAL_KEYS_BIT | NEED_UPDATE_DICTIONARY_BIT | index_type;
-        out.write_all(&flags.to_le_bytes())?;
-        out.write_all(&(dictionary_size as u64).to_le_bytes())?;
+        let mut header = [0u8; 16];
+        header[..8].copy_from_slice(&flags.to_le_bytes());
+        header[8..].copy_from_slice(&(dictionary_size as u64).to_le_bytes());
+        out.write_all(&header)?;
         self.inner.write_data(out)?;
         out.write_all(&(self.indices.len() as u64).to_le_bytes())?;
         match index_type {
@@ -303,6 +299,7 @@ impl<Inner: LcColumn, S: BuildHasher + Default> Dictionary<Inner, S> {
         3 * size_of::<u64>() + self.inner.data_len() + self.indices.len() * index_width
     }
 
+    #[inline(always)]
     fn push_default(&mut self) {
         self.indices.push(0);
     }
@@ -312,17 +309,17 @@ impl<Inner: LcColumn, S: BuildHasher + Default> Dictionary<Inner, S> {
     }
 
     fn clear(&mut self) {
-        self.slots.clear();
+        self.table.clear();
         self.inner.clear();
+        self.inner.push_default();
         self.indices.clear();
-        self.seed();
     }
 }
 
 macro_rules! lc_writer {
     ($name:ident, nullable = $nullable:literal, $open:literal, $close:literal) => {
         #[doc = concat!("Writes `", $open, "T", $close, "` using `Inner` for dictionary values.")]
-        pub struct $name<Inner: LcColumn, S = FxBuildHasher> {
+        pub struct $name<Inner: LcColumn, S: BuildHasher + Default = FxBuildHasher> {
             dict: Dictionary<Inner, S>,
         }
 
@@ -367,6 +364,7 @@ macro_rules! lc_writer {
                 self.dict.data_len()
             }
 
+            #[inline(always)]
             fn push_default(&mut self) {
                 self.dict.push_default();
             }
@@ -401,15 +399,16 @@ pub struct LcSlot(u32);
 
 impl<Inner: LcColumn, S: BuildHasher + Default> Lc<Inner, S> {
     /// Finds or inserts a dictionary value without appending a row.
+    #[inline]
     pub fn slot<'a>(&mut self, value: Inner::Value<'a>) -> Result<LcSlot>
     where
-        Inner::Value<'a>: LcKey<Owned = Inner::Key>,
-        Inner::Key: Borrow<<Inner::Value<'a> as LcKey>::Borrowed>,
+        Inner::Value<'a>: LcKey<Owned = Inner::Key, Borrowed = Inner::Borrowed>,
     {
         self.dict.slot(value, Inner::write).map(LcSlot)
     }
 
     /// Appends a row for a previously obtained [`LcSlot`] without looking up the value again.
+    #[inline(always)]
     pub fn push_slot(&mut self, slot: LcSlot) {
         debug_assert!(
             (slot.0 as usize) < self.dict.dictionary_size(),
@@ -423,7 +422,8 @@ impl<'a, Inner> DefaultWriter<'a> for reader::Lc<'a, Inner>
 where
     Inner: DefaultWriter<'a> + 'a,
     Inner::Item: LcKey,
-    Inner::Writer: LcColumn<Key = <Inner::Item as LcKey>::Owned> + Default,
+    Inner::Writer: LcColumn<Key = <Inner::Item as LcKey>::Owned, Borrowed = <Inner::Item as LcKey>::Borrowed>
+        + Default,
 {
     type Writer = Lc<Inner::Writer>;
 }
@@ -432,7 +432,9 @@ impl<'a, R, Inner, S> FromReader<'a, reader::Lc<'a, R>> for Lc<Inner, S>
 where
     R: TryRead<'a> + 'a,
     R::Item: LcKey,
-    Inner: FromReader<'a, R> + LcColumn<Key = <R::Item as LcKey>::Owned> + Default,
+    Inner: FromReader<'a, R>
+        + LcColumn<Key = <R::Item as LcKey>::Owned, Borrowed = <R::Item as LcKey>::Borrowed>
+        + Default,
     S: BuildHasher + Default,
 {
     fn from_reader(reader: &reader::Lc<'a, R>) -> Self {
@@ -443,6 +445,7 @@ where
         }
     }
 
+    #[inline]
     fn write_item(&mut self, item: R::Item) -> Result<()> {
         self.dict.write(item, <Inner as FromReader<R>>::write_item)
     }
@@ -451,16 +454,17 @@ where
 impl<Inner, S> ValueWriter for Lc<Inner, S>
 where
     Inner: LcColumn,
-    for<'a> Inner::Value<'a>: LcKey<Owned = Inner::Key>,
-    for<'a> Inner::Key: Borrow<<Inner::Value<'a> as LcKey>::Borrowed>,
+    for<'a> Inner::Value<'a>: LcKey<Owned = Inner::Key, Borrowed = Inner::Borrowed>,
     S: BuildHasher + Default,
 {
     type Value<'a> = Inner::Value<'a>;
 
+    #[inline]
     fn write(&mut self, value: Inner::Value<'_>) -> Result<()> {
         self.dict.write(value, Inner::write)
     }
 
+    #[inline]
     fn write_slice(&mut self, values: &[Self::Value<'_>]) -> Result<()> {
         self.dict.write_slice(values, Inner::write)
     }
@@ -470,7 +474,8 @@ impl<'a, Inner> DefaultWriter<'a> for reader::LcNullable<'a, Inner>
 where
     Inner: DefaultWriter<'a> + 'a,
     Inner::Item: LcKey,
-    Inner::Writer: LcColumn<Key = <Inner::Item as LcKey>::Owned> + Default,
+    Inner::Writer: LcColumn<Key = <Inner::Item as LcKey>::Owned, Borrowed = <Inner::Item as LcKey>::Borrowed>
+        + Default,
 {
     type Writer = LcNullable<Inner::Writer>;
 }
@@ -479,7 +484,9 @@ impl<'a, R, Inner, S> FromReader<'a, reader::LcNullable<'a, R>> for LcNullable<I
 where
     R: TryRead<'a> + 'a,
     R::Item: LcKey,
-    Inner: FromReader<'a, R> + LcColumn<Key = <R::Item as LcKey>::Owned> + Default,
+    Inner: FromReader<'a, R>
+        + LcColumn<Key = <R::Item as LcKey>::Owned, Borrowed = <R::Item as LcKey>::Borrowed>
+        + Default,
     S: BuildHasher + Default,
 {
     fn from_reader(reader: &reader::LcNullable<'a, R>) -> Self {
@@ -489,6 +496,7 @@ where
         }
     }
 
+    #[inline]
     fn write_item(&mut self, item: Option<R::Item>) -> Result<()> {
         match item {
             Some(item) => self.dict.write(item, <Inner as FromReader<R>>::write_item),
@@ -503,12 +511,12 @@ where
 impl<Inner, S> ValueWriter for LcNullable<Inner, S>
 where
     Inner: LcColumn,
-    for<'a> Inner::Value<'a>: LcKey<Owned = Inner::Key>,
-    for<'a> Inner::Key: Borrow<<Inner::Value<'a> as LcKey>::Borrowed>,
+    for<'a> Inner::Value<'a>: LcKey<Owned = Inner::Key, Borrowed = Inner::Borrowed>,
     S: BuildHasher + Default,
 {
     type Value<'a> = Option<Inner::Value<'a>>;
 
+    #[inline]
     fn write(&mut self, value: Option<Inner::Value<'_>>) -> Result<()> {
         match value {
             Some(value) => self.dict.write(value, Inner::write),

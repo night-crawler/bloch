@@ -9,11 +9,31 @@ use super::{
 };
 use crate::{Error, Result, reader};
 
+// We expose the contiguous wire buffer of string and byte columns so LowCardinality dictionary
+// lookups can reference already-written entries by offset.
+pub trait ByteBuffer {
+    fn as_bytes(&self) -> &[u8];
+
+    // ClickHouse writes each string as a varuint length followed by its raw bytes, so the most
+    // recently appended value always occupies the trailing `byte_len` bytes of the buffer.
+    #[inline(always)]
+    fn trailing_offset(&self, byte_len: usize) -> u64 {
+        (self.as_bytes().len() - byte_len) as u64
+    }
+}
+
 macro_rules! strings {
     ($($writer:ident: $value:ty => [$($reader:ident: $item:ty),+];)+) => {$(
         #[derive(Default)]
         pub struct $writer {
             data: Vec<u8>,
+        }
+
+        impl ByteBuffer for $writer {
+            #[inline(always)]
+            fn as_bytes(&self) -> &[u8] {
+                &self.data
+            }
         }
 
         impl ColumnWriter for $writer {
@@ -54,6 +74,7 @@ macro_rules! strings {
         impl ValueWriter for $writer {
             type Value<'a> = $value;
 
+            #[inline]
             fn write(&mut self, value: Self::Value<'_>) -> Result<()> {
                 write_string(value.as_ref(), &mut self.data);
                 Ok(())

@@ -323,6 +323,7 @@ impl<W: writer::RowWriter + Default> Default for BlockWriter<W> {
 }
 
 impl<W: writer::RowWriter> BlockWriter<W> {
+    #[inline]
     pub fn new() -> Self
     where
         W: Default,
@@ -351,6 +352,7 @@ impl<W: writer::RowWriter> BlockWriter<W> {
         writer
     }
 
+    #[inline]
     pub const fn with_writer(writer: W) -> Self {
         Self {
             writer,
@@ -363,6 +365,10 @@ impl<W: writer::RowWriter> BlockWriter<W> {
         self.writer.reserve(rows);
     }
 
+    // Wide row structs can reach several hundred bytes. If this call stays out of line, callers
+    // looping over a slice copy every row onto the stack before passing it by value. We
+    // force-inline it so the loop reads each field straight from the source slice.
+    #[inline(always)]
     pub fn write<R: writer::Row<Writer = W>>(&mut self, row: R) -> Result<()> {
         if self.failed {
             return Err(Error::WriteFailed);
@@ -375,6 +381,7 @@ impl<W: writer::RowWriter> BlockWriter<W> {
         Ok(())
     }
 
+    #[inline]
     pub const fn rows(&self) -> usize {
         self.rows
     }
@@ -419,12 +426,11 @@ impl<W: writer::RowWriter> BlockWriter<W> {
         }
         self.writer.flush()?;
 
-        let mut header = Vec::with_capacity(20);
+        let mut header = [0u8; 2 * writer::MAX_VARUINT_LEN];
+        let mut len = writer::write_varuint_slice(W::NUM_COLUMNS as u64, &mut header);
+        len += writer::write_varuint_slice(self.rows as u64, &mut header[len..]);
 
-        writer::write_varuint(W::NUM_COLUMNS as u64, &mut header);
-        writer::write_varuint(self.rows as u64, &mut header);
-
-        out.write_all(&header)?;
+        out.write_all(&header[..len])?;
         self.writer.encode(self.rows, out)?;
 
         Ok(())

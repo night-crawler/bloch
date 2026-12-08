@@ -140,6 +140,94 @@ fn bench_kind_slots(c: &mut Criterion) {
     group.finish();
 }
 
+fn make_lc_strings(distinct: usize, min_len: usize, max_len: usize, rows: usize) -> Vec<String> {
+    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789-_./:";
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15 ^ (distinct as u64) ^ ((max_len as u64) << 32);
+    let mut next_below = |bound: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        usize::try_from(state % (bound as u64)).expect("remainder fits in usize")
+    };
+    let span = max_len - min_len + 1;
+    let dict: Vec<String> = (0..distinct)
+        .map(|i| {
+            let len = min_len + next_below(span);
+            let mut s = String::with_capacity(len);
+            let suffix_len = min_len.min(3);
+            for _ in 0..len - suffix_len {
+                let idx = next_below(ALPHABET.len());
+                s.push(ALPHABET[idx] as char);
+            }
+            let mut n = i;
+            for _ in 0..suffix_len {
+                s.push(ALPHABET[n % ALPHABET.len()] as char);
+                n /= ALPHABET.len();
+            }
+            s
+        })
+        .collect();
+    (0..rows)
+        .map(|_| {
+            // Skewed selection: 80% of rows hit the top 20% of dictionary values,
+            // matching typical LowCardinality distributions.
+            let hot = (distinct / 5).max(1);
+            let idx = if next_below(10) < 8 {
+                next_below(hot)
+            } else {
+                next_below(distinct)
+            };
+            dict[idx].clone()
+        })
+        .collect()
+}
+
+fn bench_lc_strings(c: &mut Criterion) {
+    const STRING_ROWS: usize = 100_000;
+    let cases = [
+        ("le8_8d", make_lc_strings(8, 3, 8, STRING_ROWS)),
+        ("9_16_1500d", make_lc_strings(1500, 9, 16, STRING_ROWS)),
+        ("17_32_100d", make_lc_strings(100, 17, 32, STRING_ROWS)),
+        ("33_64_100d", make_lc_strings(100, 35, 56, STRING_ROWS)),
+        ("65_128_100d", make_lc_strings(100, 65, 118, STRING_ROWS)),
+    ];
+    let mixed: Vec<String> = (0..STRING_ROWS)
+        .map(|i| match i % 20 {
+            0..=9 => cases[0].1[i].clone(),
+            10..=13 => cases[1].1[i].clone(),
+            14..=16 => cases[2].1[i].clone(),
+            17..=18 => cases[3].1[i].clone(),
+            _ => cases[4].1[i].clone(),
+        })
+        .collect();
+
+    let mut group = c.benchmark_group("write_lc_strings");
+    group.throughput(Throughput::Elements(STRING_ROWS as u64));
+    for (name, values) in &cases {
+        let refs: Vec<&str> = values.iter().map(String::as_str).collect();
+        group.bench_function(*name, |b| {
+            b.iter(|| {
+                let mut col = writer::Lc::<writer::Str>::default();
+                for &s in black_box(&refs) {
+                    col.write(s).unwrap();
+                }
+                black_box(&col);
+            })
+        });
+    }
+    let mixed_refs: Vec<&str> = mixed.iter().map(String::as_str).collect();
+    group.bench_function("mixed", |b| {
+        b.iter(|| {
+            let mut col = writer::Lc::<writer::Str>::default();
+            for &s in black_box(&mixed_refs) {
+                col.write(s).unwrap();
+            }
+            black_box(&col);
+        })
+    });
+    group.finish();
+}
+
 fn bench_writers(c: &mut Criterion) {
     let testdata = concat!(env!("CARGO_MANIFEST_DIR"), "/benches/testdata/");
     let rb_data = fs::read(format!("{testdata}benchmark_sample.rb")).expect("RowBinary fixture");
@@ -234,6 +322,6 @@ criterion_group! {
         .warm_up_time(Duration::from_secs(5))
         .measurement_time(Duration::from_secs(20))
         .sample_size(20);
-    targets = bench_writers, bench_kind_slots
+    targets = bench_writers, bench_kind_slots, bench_lc_strings
 }
 criterion_main!(benches);

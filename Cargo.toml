@@ -16,6 +16,7 @@ bstr = "1"
 chrono = "0.4"
 chrono-tz = "0.10"
 half = { version = "2.6", features = ["zerocopy"] }
+hashbrown = { version = "0.17", default-features = false, features = ["inline-more"] }
 log = "0.4"
 mimalloc = "0.1"
 nom = { version = "8", features = ["std"] }

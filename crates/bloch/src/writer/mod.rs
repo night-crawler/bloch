@@ -14,6 +14,8 @@ mod geo;
 mod lc;
 mod scalar;
 mod string;
+#[doc(hidden)]
+pub mod table;
 #[cfg(test)]
 mod tests;
 
@@ -21,7 +23,7 @@ pub use composite::*;
 pub use geo::*;
 pub use lc::*;
 pub use scalar::*;
-pub use string::*;
+pub use string::{Bytes, FixedBytes, FixedStr, Str};
 
 /// Buffers one Native column. The block stores its type name separately from its
 /// prefix and row data; a zero-row block stores only the column name and type.
@@ -169,10 +171,12 @@ impl<T: FixedWidth> ColumnWriter for FixedWidthColumn<T> {
 impl<T: FixedWidth> ValueWriter for FixedWidthColumn<T> {
     type Value<'a> = T::Value<'a>;
 
+    #[inline]
     fn write(&mut self, value: T::Value<'_>) -> Result<()> {
         self.ty.write(value, &mut self.data)
     }
 
+    #[inline]
     fn write_slice(&mut self, values: &[Self::Value<'_>]) -> Result<()>
     where
         for<'a> Self::Value<'a>: Copy,
@@ -290,10 +294,8 @@ pub fn encode_column(
     out: &mut dyn Write,
 ) -> io::Result<()> {
     let type_name = writer.type_name();
-    let mut header = Vec::with_capacity(name.len() + type_name.len() + 4);
-    write_string(name.as_bytes(), &mut header);
-    write_string(type_name.as_bytes(), &mut header);
-    out.write_all(&header)?;
+    write_string_to(name.as_bytes(), out)?;
+    write_string_to(type_name.as_bytes(), out)?;
     if num_rows != 0 {
         writer.write_prefix(out)?;
         writer.write_data(out)?;
@@ -326,17 +328,35 @@ const fn string_len(len: usize) -> usize {
     varuint_len(len as u64) + len
 }
 
-pub(crate) fn write_varuint(mut value: u64, out: &mut Vec<u8>) {
+pub(crate) const MAX_VARUINT_LEN: usize = 10;
+
+pub(crate) const fn write_varuint_slice(mut value: u64, out: &mut [u8]) -> usize {
+    let mut len = 0;
     while value >= 0x80 {
-        out.push((value.to_le_bytes()[0] & 0x7f) | 0x80);
+        out[len] = (value.to_le_bytes()[0] & 0x7f) | 0x80;
         value >>= 7;
+        len += 1;
     }
-    out.push(value.to_le_bytes()[0]);
+    out[len] = value.to_le_bytes()[0];
+    len + 1
+}
+
+pub(crate) fn write_varuint(value: u64, out: &mut Vec<u8>) {
+    let mut buf = [0u8; MAX_VARUINT_LEN];
+    let len = write_varuint_slice(value, &mut buf);
+    out.extend_from_slice(&buf[..len]);
 }
 
 fn write_string(value: &[u8], out: &mut Vec<u8>) {
     write_varuint(value.len() as u64, out);
     out.extend_from_slice(value);
+}
+
+fn write_string_to(value: &[u8], out: &mut dyn Write) -> io::Result<()> {
+    let mut buf = [0u8; MAX_VARUINT_LEN];
+    let len = write_varuint_slice(value.len() as u64, &mut buf);
+    out.write_all(&buf[..len])?;
+    out.write_all(value)
 }
 
 fn write_le<T: Copy, const N: usize>(

@@ -1041,3 +1041,79 @@ fn low_cardinality_of_fixed_size_types_round_trips() {
     assert_same_values(&source, &output);
     assert_eq!(round_trip::<LcFixedRow<'_>>(&output), encoded);
 }
+
+#[test]
+fn low_cardinality_byte_keys_handle_all_lengths_nuls_and_collisions() {
+    #[derive(Default)]
+    struct CollidingHasher;
+    impl std::hash::Hasher for CollidingHasher {
+        fn finish(&self) -> u64 {
+            0
+        }
+        fn write(&mut self, _: &[u8]) {}
+    }
+    type Hasher = std::hash::BuildHasherDefault<CollidingHasher>;
+
+    let mut values: Vec<Vec<u8>> = vec![
+        vec![],
+        vec![0],
+        vec![0, 0],
+        vec![0, 0, 0],
+        vec![0, 0, 0, 0],
+        vec![b'a', 0],
+        vec![b'a', b'a'],
+        vec![b'a', b'b', 0],
+        vec![b'a', 0, b'b'],
+    ];
+    for len in 1..=40usize {
+        let base = vec![b'x'; len];
+        let mut diff_first = base.clone();
+        diff_first[0] = b'y';
+        let mut diff_mid = base.clone();
+        diff_mid[len / 2] = b'z';
+        let mut diff_last = base.clone();
+        diff_last[len - 1] = b'w';
+        values.extend([base, diff_first, diff_mid, diff_last]);
+    }
+    // We write every value twice so the test exercises both misses and hits across every length tier.
+    let repeat = values.clone();
+    values.extend(repeat);
+
+    let mut writer = Lc::<Bytes, Hasher>::default();
+    for round in 0..2 {
+        for value in &values {
+            writer.write(value.as_slice()).unwrap();
+        }
+        let bytes = single_column_block("values", &mut writer, values.len());
+        let block = parse(&bytes);
+        let reader = reader::Lc::<reader::Bytes<'_>>::try_from(&block.markers[0]).unwrap();
+        for (i, expected) in values.iter().enumerate() {
+            assert_eq!(
+                <&[u8]>::from(reader.try_read(i).unwrap()),
+                expected.as_slice(),
+                "round {round} row {i}"
+            );
+        }
+        writer.clear();
+    }
+
+    // We write both None and Some("") so the test confirms an empty string gets its own slot while slot zero stays NULL.
+    let mut nullable = LcNullable::<Str, Hasher>::default();
+    let nullable_rows = [
+        None,
+        Some(""),
+        Some("a"),
+        Some(""),
+        None,
+        Some("1234567890"),
+    ];
+    for &row in &nullable_rows {
+        nullable.write(row).unwrap();
+    }
+    let bytes = single_column_block("values", &mut nullable, nullable_rows.len());
+    let block = parse(&bytes);
+    let reader = reader::LcNullable::<reader::Str<'_>>::try_from(&block.markers[0]).unwrap();
+    for (i, expected) in nullable_rows.iter().enumerate() {
+        assert_eq!(reader.try_read(i).unwrap(), *expected);
+    }
+}

@@ -320,17 +320,22 @@ impl FixedWidth for DateTime {
         4
     }
 
+    #[inline]
     fn write(&self, value: chrono::DateTime<Utc>, data: &mut Vec<u8>) -> Result<()> {
         let Ok(seconds) = u32::try_from(value.timestamp()) else {
-            return Err(Error::ValueOutOfRange(
-                "DateTime<Utc>",
-                "DateTime",
-                value.to_string(),
-            ));
+            return Err(datetime_out_of_range(value));
         };
         data.extend_from_slice(&seconds.to_le_bytes());
         Ok(())
     }
+}
+
+// We move error formatting out of `DateTime::write` so the compiler inlines the range check and
+// 4-byte store into row loops.
+#[cold]
+#[inline(never)]
+fn datetime_out_of_range(value: chrono::DateTime<Utc>) -> Error {
+    Error::ValueOutOfRange("DateTime<Utc>", "DateTime", value.to_string())
 }
 
 impl<'a> DefaultWriter<'a> for reader::DateTime<'a> {
